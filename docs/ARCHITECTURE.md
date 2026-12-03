@@ -1,0 +1,360 @@
+# Arquitetura
+
+> Estado: Fase 0 (auditoria + contratos), Fase 1 (persistência, sessão, salas,
+> rate limit e gateway Socket.IO), Fase 2 (catálogo do Dex, presets validados e
+> relatório de cobertura) e prova técnica do simulador.
+> Este documento reflete a implementação real do repositório.
+
+## 1. Estado real do repositório
+
+Na auditoria inicial (2026-12-01) o repositório continha **apenas** `README.md` com a
+especificação do produto. Não havia `package.json`, código, banco, rotas ou documentação.
+
+Portanto, tudo abaixo foi criado do zero seguindo a estrutura sugerida pelo README §5.3,
+adaptada ao monorepo pnpm.
+
+## 2. Visão geral
+
+```text
+apps/
+  api/                     API HTTP (Fastify) + Socket.IO (a partir da Fase 1/2)
+packages/
+  shared/                  DTOs, estados do domínio, constantes e nomes de eventos
+  domain/                  Regras puras de domínio (sem I/O, sem React, sem Showdown)
+  showdown-adapter/        Fronteira única com o Pokémon Showdown
+```
+
+Monólito modular, TypeScript em todas as camadas (README §5.1).
+
+## 3. Responsabilidades
+
+| Pacote | Responsabilidade | Não faz |
+|---|---|---|
+| `shared` | Tipos de contrato versionados, estados, eventos | Regras de negócio |
+| `domain` | Regras puras: lance máximo, validação de lance, exclusividade de espécie-base, chave de eliminação, pontuação e desempates | I/O, banco, HTTP, WebSocket, Showdown |
+| `showdown-adapter` | `Dex`, `TeamValidator`, `BattleStream`, classificação público/privado do protocolo | Regras de sala/leilão/torneio |
+| `api` | HTTP, WebSocket, autorização, persistência, orquestração | Regras de cálculo puras (delegadas a `domain`) |
+
+Nenhum módulo fora de `showdown-adapter` importa classes internas do Pokémon Showdown
+(README §5.4).
+
+## 4. Decisões técnicas
+
+| Decisão | Motivo |
+|---|---|
+| pnpm workspaces | Sugerido no README §5.2; monorepo real do projeto |
+| `packages/shared` com `type: module` e `exports` | Contratos consumidos por backend e frontend sem duplicar tipos |
+| Regras de lance em funções puras | Reexecutáveis dentro da transação de confirmação (RF-09) sem duplicar lógica |
+| Formato do simulador como constante única (`SHOWDOWN_FORMAT_ID`) | README §2.2 exige configuração versionada, não string repetida |
+| `assertFormatAvailable()` falha explícita | O backend não pode trocar silenciosamente de formato |
+| Chave de eliminação determinística e persistida | RF-23 |
+| `pokemon-showdown` fixado em `0.11.11` (versão exata) | README §6.1 exige versão pinada; o pacote publicado usa engines `node >=16.0.0`, enquanto o repositório upstream declara `>=22.18.0` — o repositório exige `node >=22.18.0` |
+| Carga do pacote via `createRequire(import.meta.url)` | `pokemon-showdown` é CommonJS; o bundle ESM do `tsx`/esbuild não expõe named exports detectáveis pelo Node (`SyntaxError: does not provide an export named 'Dex'`) |
+| Protocolo do `BattleStream` lido da fonte instalada | O protocolo real é `>start {json}` / `>p1 <decisão>` / `>p2 <decisão>` com saída em blocos `type\ndata`; nada de API foi inventado |
+| Regra de exatamente 6 Pokémon aplicada no `domain` do adaptador | O formato `gen9nationaldexag` não impõe tamanho de equipe; "exatamente 6" é regra de produto (RF-20), não do simulador |
+| Desempate por mini-campeonato do grupo empatado | Confronto direto entre 3+ empatados não é transitivo; a pontuação 3/1/0 dentro do grupo desempata de forma consistente |
+| Byes derivados do par de slots, não de uma lista de jogadores | O gerador carrega `Slot {player, source}` para que o participante com bye avance de fato para a rodada seguinte |
+
+## 5. Estados do domínio
+
+Ver `packages/shared/src/domain/states.ts` (README §9):
+
+- Sala: `LOBBY → AUCTION → TEAM_BUILD → TOURNAMENT → COMPLETED`, auxiliares `PAUSED`/`CANCELLED`
+- Lote: `QUEUED → ACTIVE → SOLD | UNSOLD`
+- Equipe: `INCOMPLETE → DRAFTING → VALIDATING → VALID | INVALID → CONFIRMED → FROZEN`
+- Confronto: `PENDING → READY → IN_PROGRESS → COMPLETED | INTERRUPTED | CANCELLED`
+
+## 6. Contratos de comunicação
+
+Ver `packages/shared/src/realtime/events.ts` (README §7): nomes de eventos cliente→servidor,
+servidor→cliente e o formato padrão de acknowledgement (`{ ok: true, data }` ou
+`{ ok: false, error: { code, message, details? } }`).
+
+## 7. Estado do adaptador do Showdown
+
+`packages/showdown-adapter` isola:
+
+- `showdown()` (`src/showdown.ts`) — carregamento único do pacote CommonJS via
+  `createRequire`; nenhum outro módulo importa o Showdown diretamente.
+- `checkFormat()` / `assertFormatAvailable()` — verificação do formato na versão instalada.
+- `validateTeam()` — `TeamValidator` como autoridade de legalidade **e** regra de
+  produto: exatamente `TEAM_SIZE` (6) sets (RF-20).
+- `packTeam()` — conversão dos sets do domínio para o modelo do pacote.
+- `protocol.ts` — parsing das mensagens `update` / `sideupdate` / `end`, incluindo os
+  blocos `|split|pN` (canal 0 público, 1 p1, 2 p2).
+- `stream-commands.ts` — comandos `>start {json}` e `>pN <decisão>`.
+- `auto-choose.ts` — gerador de decisões para `wait`, `teamPreview`, `forceSwitch`
+  e escolha de movimento (usado na prova técnica e nos testes).
+- `BattleSession` — execução do `BattleStream` com separação rigorosa entre mensagens
+  públicas e solicitações privadas (RF-30), idempotência por `operationId` e
+  mapeamento de vencedor para o lado correspondente.
+
+## 8. Persistência (Fase 1)
+
+Prisma `7.10.1` (versão estável pinada — `latest` no npm é `8.0.0-rc.36`, um
+release candidate). Configuração em `apps/api/prisma/schema.prisma` e
+`apps/api/prisma7.config.ts`; migration inicial em
+`apps/api/prisma/migrations/20261201000000_init/`.
+
+| Modelo | Papel |
+|---|---|
+| `Room` | Sala, código de convite, estado, regras em JSON |
+| `Member` | Participante da sala, saldo (coins fictícios), prontidão |
+| `Lot` | Lote do leilão: espécie, estado, lance atual, `endsAt`, extensões |
+| `Bid` | Lance com `operationId` único (idempotência, RF-09) |
+| `LedgerEntry` | Razão da carteira: débito/crédito com referência |
+| `Team` | Snapshot imutável da equipe, com `formatId` e `showdownVersion` |
+| `Preset` | Versão de preset com espécies em JSON |
+| `Match` | Confronto: lados, vencedor, pontos, log bruto do simulador |
+| `Tournament` | Pontos corridos ou eliminação, com classificação em JSON |
+
+Regras de integridade no banco:
+
+- `Bid.operationId` é `@unique` — idempotência de lance garantida pelo índice.
+- `Member.userId` é `@unique` — uma sessão por participante.
+- `Room.code` é `@unique` — código de convite não sequencial.
+- Todas as relações de `Member`, `Lot` e `Room` usam `onDelete: Cascade`;
+  remover uma sala remove membros, lotes, lances, razão e equipes.
+- `Match` referencia `Room`, `Tournament` e ambos os lados com cascade.
+
+Prisma 7 mudou o contrato de conexão:
+
+- A URL do datasource **não** vai mais no `schema.prisma` — fica em
+  `prisma7.config.ts` (`datasource.url`).
+- O cliente exige um *driver adapter*: `new PrismaPg({ connectionString }, { schema })`.
+  O schema Postgres é configurável por `DATABASE_SCHEMA` (padrão `public`).
+- O cliente gerado é TypeScript puro (`src/generated/prisma/client.ts`), não
+  JavaScript; o diretório é gerado e está no `.gitignore`.
+
+Teste de integração real (`apps/api/src/__tests__/prisma.integration.test.ts`)
+executa CRUD contra um PostgreSQL de verdade; sem `DATABASE_URL` o teste é
+ignorado, mantendo a suíte verde em ambientes sem banco.
+
+## 9. Sessão de convidado e salas (Fase 1)
+
+**Sessão** (`apps/api/src/lib/session.ts`)
+
+- Token opaco de 256 bits (`randomBytes(32)`, base64url). Nunca sequencial.
+- O token em claro **nunca** é persistido: o banco guarda apenas
+  `HMAC-SHA256(SESSION_SECRET, token)`.
+- O token viaja somente em cookie `pd_session` — `HttpOnly`, `SameSite=Lax`,
+  `Secure` quando `NODE_ENV=production`, `Path=/`. Nunca no corpo da resposta.
+- Validade de 7 dias; sessão expirada é rejeitada e removida.
+- `purgeExpiredSessions()` só remove sessões **órfãs** e expiradas: sessão que
+  ainda tem membro não é apagada, para não derrubar a presença do jogador na sala.
+
+**Código de convite** (`apps/api/src/lib/rooms.ts`)
+
+- 10 caracteres de um alfabeto sem ambiguidades (`A-Z` sem `I`/`O`, `2-9`) →
+  50 bits de entropia.
+- Gerado por `HMAC-SHA256(INVITE_CODE_SECRET, bytes aleatórios)`: a aleatoriedade
+  vem dos bytes, e o HMAC amarra o código ao servidor.
+- Unicidade garantida pelo índice único `Room.code`; colisão gera novo código.
+
+**Rotas HTTP** (`apps/api/src/routes/`)
+
+| Rota | Efeito | Rate limit |
+|---|---|---|
+| `POST /api/session` | Cria sessão e emite o cookie | 10/min |
+| `GET /api/session` | Estado da sessão atual | global |
+| `DELETE /api/session` | Encerra a sessão | global |
+| `POST /api/rooms` | Cria sala e entra como criador | 20/min |
+| `POST /api/rooms/join` | Entra por código de convite | 10/min |
+
+Regras transversais:
+
+- `SESSION_SECRET` e `INVITE_CODE_SECRET` são **obrigatórios** (mínimo 16
+  caracteres); sem eles a aplicação falha na inicialização (README §17).
+- Payloads validados com Zod; erro padrão `{ ok: false, error: { code, message } }`.
+- Autorização por rota: criar/entrar em sala exige sessão válida (401).
+- Rate limit global (120/min) mais limites por rota; `bodyLimit` de 32 KiB.
+- Sem CORS aberto — a origem do frontend é validada explicitamente.
+
+**Rate limit e a ordem de declaração das rotas** (`apps/api/src/server.ts`)
+
+O `@fastify/rate-limit` instala um hook `onRoute` no carregamento do plugin, e o
+Fastify executa os hooks `onRoute` **de forma síncrona na declaração da rota**. Logo,
+uma rota declarada antes do plugin carregar fica sem limite — nem o global.
+
+Por isso o `server.ts`:
+
+1. registra `cookie` e `rateLimit` **sem `await`** (`fastify.register()` devolve a
+   própria instância, que é *thenable* no Fastify v5: um `await` nela dispara o boot
+   da árvore de plugins);
+2. declara todas as rotas dentro de um plugin registrado **depois** do limitador. O
+   escopo filho é criado no momento em que o limitador já carregou e herda o hook
+   `onRoute` da instância raiz.
+
+`errorResponseBuilder` devolve um `AppError` (`RATE_LIMITED`, 429) — e não um objeto
+simples — para que o envelope `{ ok: false, error }` e o status 429 sejam preservados
+pelo handler de erro da aplicação. `toAppError()` também preserva o `statusCode` de
+erros genéricos do framework (sem isso, um 429 viraria 500).
+
+## 10. Gateway em tempo real (Fase 1)
+
+`apps/api/src/realtime/gateway.ts` — Socket.IO `4.8.4` sobre a **mesma** HTTP server
+do Fastify (`path: /socket.io`, namespace `/room`).
+
+| Aspecto | Decisão |
+|---|---|
+| Autenticação | Middleware do namespace lê o cookie `pd_session` e resolve a sessão pelo hash salvo; sem sessão válida a conexão é recusada (401) |
+| Origem | `cors.origin` = `WEB_ORIGIN` (+ variantes de loopback fora de produção); `credentials: true` |
+| Autorização | Por evento: `room:join` exige que o membro participe da sala (`FORBIDDEN` caso contrário) |
+| Autorização (ação) | `room:ready` exige estar conectado a uma sala antes de alterar a prontidão |
+| Payloads | Zod por evento; erro no `ack` (`{ ok: false, error }`) e no evento `system:error` |
+| Limite de quadro | `maxHttpBufferSize: 64 KiB` |
+
+Eventos implementados:
+
+- `room:join` → valida `roomId`, entra no canal `room:<id>`, responde o snapshot
+  autoritativo e emite `room:snapshot` para a sala.
+- `room:ready` → grava `Member.ready`, emite `room:member-updated`
+  (`{ memberId, isReady }`) e republica o snapshot.
+- `disconnect` → emite `room:member-updated` com `isConnected: false`; o membro
+  permanece na sala.
+
+O snapshot autoritativo é montado em `apps/api/src/realtime/snapshot.ts`
+(`Room` + membros + lotes + regras com defaults do `shared`).
+
+Teste de integração real (`apps/api/src/__tests__/gateway.integration.test.ts`):
+entra na sala e recebe o snapshot, recusa entrada de quem não participa, propaga
+prontidão e rejeita payload inválido.
+
+## 11. Catálogo e presets (Fase 2)
+
+### 11.1 Importação do Dex
+
+`packages/showdown-adapter/src/dex.ts` expõe o `Dex` instalado (`showdown().Dex` é
+a instância única confirmada na fonte `dist/sim/index.js`) e
+`listSpecies()` devolve as **1517** espécies/formas reconhecidas pela versão
+fixada — dados brutos do Dex, nada digitado à mão (RF-04).
+
+`apps/api/src/lib/catalog.ts` (`importCatalog`) indexa o catálogo no Postgres:
+
+| Campo persistido (`PokemonCatalog`) | Origem no Dex |
+|---|---|
+| `id`, `name` | `species.id`, `species.name` |
+| `baseSpecies`, `baseName`, `forme` | `species.baseSpecies`, `forme` |
+| `num` | National Dex Number |
+| `types`, `baseStats`, `abilities` | dados da espécie |
+| `tier`, `isNonstandard`, `battleOnly`, `cosmeticFormes` | disponibilidade no formato |
+| `spriteId` | **apenas o identificador** do sprite (nenhum asset é distribuído) |
+| `otherFormes`, `changesFrom` | variantes e forma de origem |
+| `eligible`, `ineligibleReason` | resultado da elegibilidade no formato |
+
+A importação é **idempotente**: `upsert` por `id` e preset com id
+determinístico `auto:<formatId>:<speciesId>:v1`.
+
+Comando:
+
+```bash
+DATABASE_URL=... DATABASE_SCHEMA=public \
+pnpm --filter @pokemon-draft/api run catalog:import
+```
+
+### 11.2 Elegibilidade (RF-05)
+
+`speciesEligibility()` (adaptador) decide com o `RuleTable` do formato:
+
+1. a espécie existe no Dex;
+2. não está banida pela banlist do formato (`ruleTable.isBannedSpecies`);
+3. existe no National Dex (`natDexTier` diferente de `Illegal`).
+
+Formas cosméticas e formas temporárias de batalha (Mega, Primal) continuam
+**catalogadas**, mas não são apresentáveis no leilão (RF-06).
+
+### 11.3 Presets automáticos (RF-17/RF-18)
+
+`buildAutomaticPreset()` monta um set genérico e o valida com o
+`TeamValidator` do formato antes de existir:
+
+- movimentos vêm do **pool de learnset** do formato (`getMovePool` com
+  National Dex), ordenados por poder de base — determinístico, nunca aleatório;
+- habilidades são testadas na ordem dos slots do Dex (`0`, `1`, `H`);
+- itens obrigatórios da forma (`requiredItems`, ex.: *Insect Plate* do
+  Arceus-Bug) são testados antes do set sem item;
+- formas com movimento obrigatório (ex.: *Secret Sword* do Keldeo Resolute)
+  são detectadas a partir do próprio erro do validador e refeitas com o
+  movimento exigido;
+- EVs usam spread neutro 85/85/85/85/85/85 (o validador recusa set com 0 EVs) —
+  sem pretensão de otimização competitiva;
+- apelido do set = espécie-base (o simulador recusa apelidos > 18 caracteres).
+
+Se nenhuma combinação passar pelo validador, **não há preset** e a espécie
+aparece como pendência no relatório de cobertura — nunca como legal por
+decreto (RF-05).
+
+### 11.4 Rotas de catálogo
+
+| Rota | Efeito | Rate limit |
+|---|---|---|
+| `GET /api/pokemon` | Pesquisa o catálogo (`q`, `limit`, `offset`, `eligible`) | global |
+| `GET /api/pokemon/coverage` | Relatório de cobertura (RF-05) | global |
+| `GET /api/pokemon/:pokemonId` | Detalhe + presets da espécie | global |
+
+Payloads seguem o envelope `{ ok: true, data }`; `404` para espécie ausente e
+`400` para parâmetros inválidos (Zod).
+
+### 11.5 Estado real da cobertura (import real, `gen9nationaldexag`)
+
+| Métrica | Valor |
+|---|---|
+| Total catalogado | 1517 |
+| Total elegível | 1196 |
+| Total com preset validado | 1196 |
+| Pendências | 0 |
+
+As 321 espécies não elegíveis são: formas cosméticas, formas temporárias de
+batalha e espécies fora do National Dex do formato (tier `Illegal`).
+
+## 12. Divergências e limitações conhecidas
+
+- **Requisito de Node**: o README cita `>=22.18.0` a partir do repositório upstream do
+  Showdown; o pacote npm `pokemon-showdown@0.11.11` declara `engines.node >=16.0.0`.
+  O repositório adota `>=22.18.0` (com `.nvmrc`), que satisfaz os dois.
+- **Tamanho de equipe**: o formato `gen9nationaldexag` aceita qualquer quantidade de
+  sets. A exigência de exatamente 6 é imposta pelo `validateTeam()` do adaptador
+  (RF-20), e não pelo simulador.
+- **Desempate de 3+ participantes**: o confronto direto isolado não é transitivo; a
+  implementação usa a pontuação 3/1/0 no mini-campeonato do grupo empatado.
+- **Protocolo do `BattleStream`**: a documentação pública do Showdown descreve um
+  protocolo de socket diferente do modo local (`BattleStream`). A implementação segue
+  o código instalado em `sim/battle-stream.ts`.
+- **Prisma 7**: URL do datasource no `prisma7.config.ts` (não no schema) e conexão
+  via driver adapter `PrismaPg`. O pacote npm `latest` do Prisma é `8.0.0-rc.36`;
+  o projeto fixa `7.10.1`, última estável.
+- **Postgres local de desenvolvimento**: `prisma dev` (Postgres embutido do
+  Prisma 7) resolve todos os nomes de banco para a mesma instância física — para
+  isolar testes de integração usa-se um *schema* Postgres distinto
+  (`DATABASE_SCHEMA`), não um nome de banco diferente.
+- **`Session` × `Member`**: `Member.userId` é a chave estrangeira para
+  `Session.id` (uma sessão = um participante). A migration
+  `20261202000000_session` faz o backfill dos membros legados com sessões já
+  expiradas e sem token conhecido — não podem ser reutilizadas.
+- **Gateway Socket.IO incompleto**: existem apenas `room:join` e `room:ready`.
+  Falta o lobby completo (remoção de participante, fechamento do lobby, início do
+  leilão), a reconexão e o resto do protocolo de eventos.
+- **Catálogo é só leitura**: a importação é um comando administrativo
+  (`catalog:import`); não há rota HTTP para importar nem trigger automático.
+  A elegibilidade e os presets foram calculados com a versão 0.11.11 do
+  Showdown — trocar a versão exige reimportar.
+- **Presets automáticos são genéricos**: spread neutro de EVs e movimentos por
+  poder de base. Não são "melhores" nem otimizados (RF-18); presets manuais
+  alternativos (atacante físico, defensivo, suporte) ainda não existem.
+- **Fases 2+**: frontend, leilão, Team Builder, batalhas no backend e
+  torneio persistido ainda não existem. Detalhamento em `docs/DEVELOPMENT_PLAN.md`.
+
+## 13. Estado verificado (2026-12-02)
+
+| Verificação | Resultado |
+|---|---|
+| `pnpm -r build` | 4 projetos, sucesso |
+| `pnpm -r typecheck` | 4 projetos, sucesso |
+| `pnpm -r test` | `shared` 0 testes (sem arquivos), `domain` 22/22, `showdown-adapter` 34/34, `api` 3/3 sem banco — 59 testes |
+| `vitest run` (api, com `DATABASE_URL` real) | `api` 31/31 — inclui 28 testes de integração contra PostgreSQL real (schema isolado `pd_test_1`) |
+| `pnpm proof:battle` | formato `gen9nationaldexag` confirmado, 2 equipes válidas, batalha concluída (`vencedor=p2`), 200 linhas públicas e 17/21 eventos privados por lado |
+| `prisma migrate deploy` | migrations `20261201000000_init`, `20261202000000_session` e `20261203000000_catalog_presets` aplicadas em PostgreSQL real (schema `pd_test_1`) |
+| `pnpm --filter @pokemon-draft/api run catalog:import` | 1517 catalogadas, 1196 elegíveis, 1196 com preset validado, 0 pendências |
+
+**Total com banco:** 22 (domínio) + 34 (adaptador) + 31 (api) = 87 testes, todos
+passando.
