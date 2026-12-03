@@ -1,0 +1,22 @@
+{
+  "name": "pokemon-draft",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Plataforma multiplayer privada de Pokémon Draft com leilão e batalhas Singles 6v6 via Pokémon Showdown.",
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "packageManager": "pnpm@10.20.0",
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "lint": "pnpm -r lint",
+    "dev": "pnpm -r --parallel dev",
+    "proof:battle": "pnpm --filter @pokemon-draft/showdown-adapter run proof:battle"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "prisma": "7.10.1"
+  }
+}
