@@ -1,0 +1,207 @@
+// Pokemon Draft — schema Prisma (Fase 1)
+//
+// Modelos do contrato (README §9, RF-06/RF-09/RF-10/RF-23/RF-24).
+// Persistência opcional por env DATABASE_URL.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Room {
+  id        String   @id @default(cuid())
+  code      String   @unique      // código de convite não sequencial
+  state     String   @default("LOBBY")
+  rules     Json     @default("{}")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  members  Member[]
+  lots     Lot[]
+  teams    Team[]
+  matches  Match[]
+  tournament Tournament?
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique // SHA-256 do token opaco; o token em claro nunca é persistido
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  lastSeenAt DateTime @default(now())
+
+  members Member[]
+
+  @@index([expiresAt])
+}
+
+model Member {
+  id        String   @id @default(cuid())
+  roomId    String
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  userId    String   @unique       // id da sessão de convidado
+  session   Session? @relation(fields: [userId], references: [id], onDelete: Cascade)
+  balance   Int      @default(100) // orçamento inicial (coins fictícios)
+  ready     Boolean  @default(false)
+  joinedAt  DateTime @default(now())
+
+  bids     Bid[]
+  ledger   LedgerEntry[]
+  teams    Team[]
+  matchesAsP1 Match[] @relation("MatchP1")
+  matchesAsP2 Match[] @relation("MatchP2")
+  matchesWon Match[] @relation("MatchWinner")
+
+  @@index([roomId])
+}
+
+model Lot {
+  id             String   @id @default(cuid())
+  roomId         String
+  room           Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  species        String
+  state          String   @default("QUEUED") // QUEUED | ACTIVE | SOLD | UNSOLD
+  currentBid     Int      @default(0)
+  currentBidderId String? // quem deu o maior lance
+  endsAt         DateTime?
+  extensionCount Int      @default(0)
+
+  bids Bid[]
+
+  @@index([roomId])
+}
+
+model Bid {
+  id         String   @id @default(cuid())
+  lotId      String
+  lot        Lot      @relation(fields: [lotId], references: [id], onDelete: Cascade)
+  memberId   String
+  member     Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  amount     Int
+  operationId String  @unique     // idempotência de lance
+  createdAt  DateTime @default(now())
+
+  @@index([lotId])
+  @@index([operationId])
+}
+
+model LedgerEntry {
+  id        String   @id @default(cuid())
+  memberId  String
+  member    Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  amount    Int      // positivo crédito, negativo débito
+  type      String   // DEBIT | CREDIT
+  ref       String?  // referência (lotId, matchId, etc.)
+  createdAt DateTime @default(now())
+
+  @@index([memberId])
+}
+
+model Team {
+  id             String   @id @default(cuid())
+  roomId         String
+  room           Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  memberId       String
+  member         Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  formatId       String   @default("gen9nationaldexag")
+  showdownVersion String
+  sets           Json     // PokemonSet[] do domínio
+  version        Int      @default(1)
+  state          String   @default("INCOMPLETE") // INCOMPLETE | VALID | INVALID | CONFIRMED | FROZEN
+  createdAt      DateTime @default(now())
+
+  @@index([roomId])
+}
+
+model Preset {
+  id        String   @id @default(cuid())
+  name      String
+  formatId  String   @default("gen9nationaldexag")
+  version   String
+  species   Json     // set completo do preset (PokemonSet do domínio)
+  pokemonId String?  // espécie/forme do catálogo (RF-04/RF-05)
+  pokemon   PokemonCatalog? @relation(fields: [pokemonId], references: [id], onDelete: SetNull)
+  item      String   @default("")
+  ability   String   @default("")
+  moves     Json     @default("[]")
+  nature    String   @default("")
+  evs       Json     @default("{}")
+  ivs       Json     @default("{}")
+  level     Int      @default(100)
+  teraType  String?
+  isAutomatic Boolean @default(false) // preset gerado automaticamente (RF-18)
+  source    String   @default("import") // origem: import | manual
+  validatedAt DateTime? // validado pelo TeamValidator; null = nunca validado
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([pokemonId])
+}
+
+/// Catálogo consultável (RF-04): espécies/formas reconhecidas pelo Dex fixado.
+/// Não é a lista de elegíveis: elegibilidade = ter ≥1 preset validado (RF-05).
+model PokemonCatalog {
+  id              String   @id // id normalizado do Showdown
+  name            String   // nome de exibição
+  baseSpecies     String   // espécie-base normalizada (RF-06)
+  baseName        String?
+  forme           String?
+  num             Int?     // National Dex Number
+  types           Json
+  baseStats       Json
+  abilities       Json
+  tier            String?
+  isNonstandard   Boolean  @default(false)
+  battleOnly      Boolean  @default(false)
+  cosmeticFormes  Boolean  @default(false)
+  spriteId        String?
+  otherFormes     Json     @default("[]")
+  changesFrom     String?
+  showdownVersion String
+  eligible        Boolean  @default(false) // permitida no formato e apresentável no leilão
+  ineligibleReason String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  presets Preset[]
+
+  @@index([baseSpecies])
+}
+
+model Match {
+  id         String   @id @default(cuid())
+  roomId     String?
+  room       Room?    @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  tournamentId String?
+  tournament Tournament? @relation(fields: [tournamentId], references: [id], onDelete: Cascade)
+  p1MemberId String
+  p1         Member   @relation("MatchP1", fields: [p1MemberId], references: [id], onDelete: Cascade)
+  p2MemberId String
+  p2         Member   @relation("MatchP2", fields: [p2MemberId], references: [id], onDelete: Cascade)
+  state      String   @default("PENDING") // PENDING | READY | IN_PROGRESS | COMPLETED | INTERRUPTED | CANCELLED
+  winnerId   String?
+  winner     Member?  @relation("MatchWinner", fields: [winnerId], references: [id], onDelete: Cascade)
+  seed       Int?
+  turns      Int      @default(0)
+  score      Json     @default("{}") // pontos corrida 3/1/0
+  resultJson Json     @default("{}") // log bruto + resultado do simulador
+  createdAt  DateTime @default(now())
+
+  @@index([roomId])
+  @@index([tournamentId])
+}
+
+model Tournament {
+  id        String   @id @default(cuid())
+  roomId    String   @unique
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  format    String   @default("ROUND_ROBIN") // ROUND_ROBIN | BRACKET
+  state     String   @default("PENDING")
+  standings Json     @default("[]")
+  createdAt DateTime @default(now())
+  matches   Match[]
+}
