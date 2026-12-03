@@ -1,0 +1,199 @@
+import type { Server as HttpServer } from 'node:http';
+import { Server, type Socket } from 'socket.io';
+import { CLIENT_EVENTS, SERVER_EVENTS } from '@pokemon-draft/shared';
+import type { AckResult } from '@pokemon-draft/shared';
+import { z } from 'zod';
+import { resolveSession, SESSION_COOKIE_NAME } from '../lib/session.js';
+import { getPrisma } from '../lib/prisma.js';
+import type { PrismaClient } from '../lib/prisma.js';
+import { AppError, toAppError } from '../lib/errors.js';
+import { buildRoomSnapshot } from './snapshot.js';
+import type { AppEnv } from '../config.js';
+
+/**
+ * Gateway Socket.IO (README §7, §10.2).
+ *
+ * - Autenticação pelo cookie `pd_session` (mesma sessão do HTTP).
+ * - Validação de origem: só `WEB_ORIGIN` (e variantes de loopback em dev).
+ * - Autorização por evento: cada handler confere a pertença do membro.
+ * - Nenhum token ou cookie é registrado em log.
+ */
+
+export const ROOM_NAMESPACE = '/room';
+
+const joinSchema = z.object({
+  roomId: z.string().min(1),
+});
+
+const readySchema = z.object({
+  ready: z.boolean(),
+});
+
+export interface GatewayOptions {
+  env: AppEnv;
+  prisma?: PrismaClient;
+}
+
+export interface Gateway {
+  io: Server;
+  close(): Promise<void>;
+}
+
+interface SocketState {
+  sessionId: string;
+  memberId: string | null;
+  roomId: string | null;
+}
+
+/** Payload de `room:member-updated`. */
+export interface MemberUpdatedPayload {
+  memberId: string | null;
+  isReady?: boolean;
+  isConnected?: boolean;
+}
+
+export function createGateway(httpServer: HttpServer, options: GatewayOptions): Gateway {
+  const { env } = options;
+  const prisma = options.prisma ?? getPrisma({ schema: env.DATABASE_SCHEMA });
+
+  const io = new Server(httpServer, {
+    path: '/socket.io',
+    // Origem validada explicitamente: sem CORS aberto (README §10.2).
+    cors: { origin: allowedOrigins(env), credentials: true },
+    maxHttpBufferSize: 64 * 1024,
+  });
+
+  const namespace = io.of(ROOM_NAMESPACE);
+
+  namespace.use(async (socket, next) => {
+    const token = readSessionCookie(socket);
+    if (!token) {
+      next(new AppError('UNAUTHORIZED', 'Sessão de convidado ausente.'));
+      return;
+    }
+    try {
+      const session = await resolveSession(token, { secret: env.SESSION_SECRET, prisma });
+      if (!session) {
+        next(new AppError('UNAUTHORIZED', 'Sessão de convidado inválida ou expirada.'));
+        return;
+      }
+      (socket.data as SocketState).sessionId = session.id;
+      next();
+    } catch (error) {
+      next(toAppError(error));
+    }
+  });
+
+  namespace.on('connection', (socket) => {
+    const state = socket.data as SocketState;
+    state.memberId = null;
+    state.roomId = null;
+
+    socket.on(CLIENT_EVENTS.ROOM_JOIN, async (payload: unknown, ack?: (r: AckResult<unknown>) => void) => {
+      try {
+        const { roomId } = joinSchema.parse(payload ?? {});
+        const member = await requireMembership(prisma, roomId, state.sessionId);
+        state.memberId = member.id;
+        state.roomId = roomId;
+
+        await socket.join(roomChannel(roomId));
+        const snapshot = await buildRoomSnapshot(roomId, { prisma });
+        namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
+        ack?.({ ok: true, data: snapshot });
+      } catch (error) {
+        ack?.({ ok: false, error: toAckError(error) });
+        socket.emit(SERVER_EVENTS.SYSTEM_ERROR, toAckError(error));
+      }
+    });
+
+    socket.on(CLIENT_EVENTS.ROOM_READY, async (payload: unknown, ack?: (r: AckResult<unknown>) => void) => {
+      try {
+        const { ready } = readySchema.parse(payload ?? {});
+        const member = await requireCurrentMembership(prisma, state);
+        await prisma.member.update({ where: { id: member.id }, data: { ready } });
+
+        const updated = await prisma.member.findUniqueOrThrow({ where: { id: member.id } });
+        namespace.to(roomChannel(state.roomId!)).emit(SERVER_EVENTS.ROOM_MEMBER_UPDATED, {
+          memberId: updated.id,
+          isReady: updated.ready,
+        } satisfies MemberUpdatedPayload);
+
+        const snapshot = await buildRoomSnapshot(state.roomId!, { prisma });
+        namespace.to(roomChannel(state.roomId!)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
+        ack?.({ ok: true, data: { ready: updated.ready } });
+      } catch (error) {
+        ack?.({ ok: false, error: toAckError(error) });
+      }
+    });
+
+    socket.on('disconnect', () => {
+      if (!state.roomId) return;
+      // O membro permanece na sala; apenas o estado "conectado" muda.
+      namespace.to(roomChannel(state.roomId)).emit(SERVER_EVENTS.ROOM_MEMBER_UPDATED, {
+        memberId: state.memberId,
+        isConnected: false,
+      } satisfies MemberUpdatedPayload);
+    });
+  });
+
+  return {
+    io,
+    close: async () => {
+      await io.close();
+    },
+  };
+}
+
+export function roomChannel(roomId: string): string {
+  return `room:${roomId}`;
+}
+
+function allowedOrigins(env: AppEnv): string[] {
+  const origins = new Set<string>([env.WEB_ORIGIN]);
+  if (env.NODE_ENV !== 'production') {
+    origins.add('http://localhost:5173');
+    origins.add('http://127.0.0.1:5173');
+  }
+  return [...origins];
+}
+
+function readSessionCookie(socket: Socket): string | undefined {
+  const header = socket.handshake.headers.cookie;
+  if (!header) return undefined;
+  for (const part of header.split(';')) {
+    const [name, ...rest] = part.trim().split('=');
+    if (name === SESSION_COOKIE_NAME) return decodeURIComponent(rest.join('='));
+  }
+  return undefined;
+}
+
+async function requireMembership(
+  prisma: PrismaClient,
+  roomId: string,
+  sessionId: string,
+): Promise<{ id: string }> {
+  const member = await prisma.member.findFirst({ where: { roomId, userId: sessionId } });
+  if (!member) {
+    throw new AppError('FORBIDDEN', 'Você não participa desta sala.');
+  }
+  return member;
+}
+
+async function requireCurrentMembership(
+  prisma: PrismaClient,
+  state: SocketState,
+): Promise<{ id: string }> {
+  if (!state.roomId) {
+    throw new AppError('FORBIDDEN', 'Entre na sala antes de executar esta ação.');
+  }
+  return requireMembership(prisma, state.roomId, state.sessionId);
+}
+
+function toAckError(error: unknown): { code: string; message: string; details?: unknown } {
+  const appError = toAppError(error);
+  return {
+    code: appError.code,
+    message: appError.message,
+    ...(appError.details === undefined ? {} : { details: appError.details }),
+  };
+}
