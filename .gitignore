@@ -1,0 +1,16 @@
+node_modules/
+dist/
+build/
+coverage/
+.env
+.env.local
+*.log
+.DS_Store
+.vite/
+.turbo/
+playwright-report/
+test-results/
+
+# Cliente Prisma gerado (apps/api/src/generated)
+apps/api/src/generated/
+skills-lock.json
