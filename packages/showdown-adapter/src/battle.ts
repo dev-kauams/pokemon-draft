@@ -206,6 +206,13 @@ export class BattleSession {
       const request = parseRequest(update.payload);
       if (!request) return;
 
+      // Um lado em espera (`wait`) não tem nada a decidir: o simulador não
+      // espera resposta e rejeita qualquer comando ("It's not your turn").
+      if (request.wait === true) {
+        this.emit({ kind: 'private', side: update.side, type: 'request', payload: request });
+        return;
+      }
+
       this.pendingRequests.set(update.side, request);
       const choice = await this.options.onRequest(update.side, request);
       this.pendingRequests.delete(update.side);

@@ -78,11 +78,40 @@ describe('isChoiceAllowed (README RF-28)', () => {
   });
 
   it('exige troca quando o simulador força switch', () => {
+    // `forceSwitch` é paralelo aos slots ativos: o alvo de `switch N` é a
+    // posição N-1 do roster (`side.pokemon`).
     const forced = { ...request, forceSwitch: [true] };
     expect(isChoiceAllowed(forced, 'switch 1')).toBe(true);
     expect(isChoiceAllowed(forced, 'move 1')).toBe(false);
     // O Pokémon em campo não pode entrar novamente.
     expect(isChoiceAllowed(forced, 'switch 2')).toBe(false);
+  });
+
+  it('rejeita troca para Pokémon fora do roster ou desmaiado', () => {
+    const forced = {
+      ...request,
+      forceSwitch: [true],
+      side: {
+        id: 'p1',
+        pokemon: [
+          { ident: 'Garchomp', active: false, condition: '0 fnt' },
+          { ident: 'Heatran', active: true, condition: '282/282' },
+          { ident: 'Abra', active: false, condition: '190/190' },
+        ],
+      },
+    };
+    expect(isChoiceAllowed(forced, 'switch 1')).toBe(false);
+    expect(isChoiceAllowed(forced, 'switch 3')).toBe(true);
+    expect(isChoiceAllowed(forced, 'switch 4')).toBe(false);
+  });
+
+  it('rejeita movimento desabilitado', () => {
+    const withDisabled = {
+      ...request,
+      active: [{ moves: [{ id: 'earthquake', disabled: true }, { id: 'dragonclaw' }] }],
+    };
+    expect(isChoiceAllowed(withDisabled, 'move 1')).toBe(false);
+    expect(isChoiceAllowed(withDisabled, 'move 2')).toBe(true);
   });
 
   it('exige pass quando o simulador aguarda', () => {

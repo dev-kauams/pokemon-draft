@@ -97,7 +97,13 @@ export interface ChoiceRequestPayload {
     canSwitchOut?: boolean;
   }>;
   side?: { id?: string; name?: string; pokemon?: RequestPokemon[] };
-  /** Array de posições forçadas a entrar; `true` quando qualquer troca é válida. */
+  /**
+   * Slots ativos que precisam ser repostos.
+   *
+   * O array é paralelo a `side.active` (não ao roster): cada entrada `true`
+   * marca um ativo com `switchFlag` esperando reposição. Já `switch N`
+   * escolhe o Pokémon **N-1 do roster** (`side.pokemon`).
+   */
   forceSwitch?: Array<string | boolean> | boolean;
   wait?: boolean;
   teamPreview?: boolean;
@@ -131,45 +137,57 @@ export function isChoiceAllowed(request: ChoiceRequestPayload, choice: string): 
     return normalized === 'pass';
   }
 
+  // Troca forçada: o simulador exige um `switch N` cujo alvo é uma posição
+  // do roster (`side.pokemon`), nunca um Pokémon já em campo nem desmaiado.
+  // `forceSwitch` é paralelo aos slots ativos e não indexa o roster.
   if (request.forceSwitch !== undefined) {
     const switchMatch = /^switch (\d+)$/.exec(normalized);
     if (!switchMatch) return false;
-
-    const index = Number(switchMatch[1]);
-    const pokemon = request.side?.pokemon;
-    if (!Array.isArray(pokemon) || index < 1 || index > pokemon.length) return false;
-
-    // O Pokémon em campo não pode "entrar" de novo.
-    if (pokemon[index - 1]?.active) return false;
-
-    if (Array.isArray(request.forceSwitch)) {
-      const forced = request.forceSwitch[index - 1];
-      // `true` = qualquer Pokémon pode entrar; string = ID do Pokémon forçado.
-      return forced === true || typeof forced === 'string';
-    }
-    return true;
+    return isSwitchTargetAllowed(request, Number(switchMatch[1]));
   }
 
   const moveMatch = /^move (-?\d+)$/.exec(normalized);
   if (moveMatch) {
     const index = Number(moveMatch[1]);
-    const firstActive = request.active?.[0];
-    const moves = firstActive?.moves;
+    const moves = request.active?.[0]?.moves;
     if (!Array.isArray(moves)) return false;
     // O simulador usa índices 1-based para escolhas; o índice 0 não existe.
-    return index >= 1 && index <= moves.length;
+    if (index < 1 || index > moves.length) return false;
+    // Movimento desabilitado não pode ser escolhido.
+    return moves[index - 1]?.disabled !== true;
   }
 
   if (request.teamPreview === true) {
-    return /^team /.test(normalized);
+    return /^team \d+(,\d+)*$/.test(normalized);
   }
 
-  if (/^switch (\d+)$/.test(normalized)) {
-    const pokemon = request.side?.pokemon;
-    if (!Array.isArray(pokemon) || pokemon.length === 0) return false;
-    const index = Number(/^switch (\d+)$/.exec(normalized)?.[1] ?? '0');
-    return index >= 1 && index <= pokemon.length && !pokemon[index - 1]?.active;
+  // Troca voluntária durante o turno.
+  const switchMatch = /^switch (\d+)$/.exec(normalized);
+  if (switchMatch) {
+    return isSwitchTargetAllowed(request, Number(switchMatch[1]));
   }
 
   return normalized === 'pass' || normalized === 'default';
+}
+
+/**
+ * Verifica se `switch N` pode ser executado pelo simulador.
+ *
+ * Regras do `Side.chooseSwitch` (sim/side.ts): o alvo é o Pokémon de
+ * posição `N - 1` do roster, precisa estar fora de campo e não pode estar
+ * desmaiado.
+ */
+function isSwitchTargetAllowed(request: ChoiceRequestPayload, index: number): boolean {
+  const pokemon = request.side?.pokemon;
+  if (!Array.isArray(pokemon) || pokemon.length === 0) return false;
+  if (index < 1 || index > pokemon.length) return false;
+
+  const target = pokemon[index - 1];
+  if (!target) return false;
+  // O Pokémon em campo não pode "entrar" de novo.
+  if (target.active) return false;
+  // Pokémon desmaiado não pode entrar em campo.
+  if (isFainted(target)) return false;
+
+  return true;
 }
