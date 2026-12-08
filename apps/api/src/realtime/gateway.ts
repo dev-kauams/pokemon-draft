@@ -11,6 +11,7 @@ import { AppError, toAppError } from '../lib/errors.js';
 import { buildRoomSnapshot } from './snapshot.js';
 import { AuctionEngine, AuctionError } from '../auction/engine.js';
 import { TeamService } from '../team/service.js';
+import { BattleService } from '../battle/service.js';
 import type { AppEnv } from '../config.js';
 
 /**
@@ -47,6 +48,13 @@ const confirmTeamSchema = z.object({
   teamVersion: z.number().int(),
 });
 
+const battleChooseSchema = z.object({
+  battleId: z.string().min(1).max(64),
+  /** Comando no formato de escolha do simulador (ex.: "move 1", "switch 2"). */
+  choice: z.string().trim().min(1).max(64),
+  operationId: z.string().min(1).max(128),
+});
+
 export interface GatewayOptions {
   env: AppEnv;
   prisma?: PrismaClient;
@@ -54,12 +62,16 @@ export interface GatewayOptions {
   auction?: AuctionEngine;
   /** Serviço de equipes injetado. */
   teams?: TeamService;
+  /** Serviço de batalhas injetado. */
+  battles?: BattleService;
 }
 
 export interface Gateway {
   io: Server;
   /** Serviço de equipes (para as rotas HTTP). */
   teams: TeamService;
+  /** Serviço de batalhas (para as rotas HTTP). */
+  battles: BattleService;
   close(): Promise<void>;
 }
 
@@ -98,6 +110,31 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
   // disputam prepared statement com as leituras do gateway.
   const teamPrisma = options.teams ? null : createPrismaClient({ schema: env.DATABASE_SCHEMA });
   const teams = options.teams ?? new TeamService({ prisma: teamPrisma! });
+
+  // O serviço de batalhas usa um cliente próprio e o emissor do gateway:
+  // eventos públicos vão para a sala, privados apenas para o participante.
+  const battlePrisma = options.battles ? null : createPrismaClient({ schema: env.DATABASE_SCHEMA });
+  const battles =
+    options.battles ??
+    new BattleService({
+      prisma: battlePrisma!,
+      emitter: {
+        public: (roomId, matchId, event, payload) => {
+          if (event === 'ended') {
+            namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.BATTLE_ENDED, payload);
+            return;
+          }
+          namespace
+            .to(roomChannel(roomId))
+            .emit(SERVER_EVENTS.BATTLE_PUBLIC_UPDATE, { matchId, type: event, payload });
+        },
+        private: (roomId, matchId, memberId, event, payload) => {
+          namespace
+            .to(memberChannel(memberId))
+            .emit(SERVER_EVENTS.BATTLE_PRIVATE_REQUEST, { matchId, type: event, payload });
+        },
+      },
+    });
 
   namespace.use(async (socket, next) => {
     const token = readSessionCookie(socket);
@@ -250,6 +287,45 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
       }
     });
 
+    socket.on(CLIENT_EVENTS.BATTLE_CHOOSE, async (
+      payload: unknown,
+      ack?: (r: AckResult<unknown>) => void,
+    ) => {
+      try {
+        const body = battleChooseSchema.parse(payload ?? {});
+        const member = await db.run(() => requireCurrentMembership(prisma, state));
+
+        const outcome = await battles.submitChoice({
+          matchId: body.battleId,
+          memberId: member.id,
+          choice: body.choice,
+          operationId: body.operationId,
+        });
+
+        if (!outcome.accepted) {
+          ack?.({
+            ok: false,
+            error: {
+              code: outcome.code ?? 'INVALID_CHOICE',
+              message: outcome.message ?? 'Decisão recusada.',
+            },
+          });
+          return;
+        }
+
+        namespace
+          .to(roomChannel(state.roomId!))
+          .emit(SERVER_EVENTS.BATTLE_CHOICE_ACCEPTED, {
+            matchId: body.battleId,
+            memberId: member.id,
+            operationId: body.operationId,
+          });
+        ack?.({ ok: true, data: { matchId: body.battleId, accepted: true } });
+      } catch (error) {
+        ack?.({ ok: false, error: toAckError(error) });
+      }
+    });
+
     socket.on('disconnect', () => {
       if (!state.roomId) return;
       // O membro permanece na sala; apenas o estado "conectado" muda.
@@ -263,10 +339,13 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
   return {
     io,
     teams,
+    battles,
     close: async () => {
       await io.close();
       // Cliente exclusivo do serviço de equipes (criado aqui).
       await teamPrisma?.$disconnect();
+      // Cliente exclusivo do serviço de batalhas (criado aqui).
+      await battlePrisma?.$disconnect();
     },
   };
 }

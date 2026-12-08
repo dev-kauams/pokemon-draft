@@ -8,6 +8,7 @@ import { AppError, toAppError } from './lib/errors.js';
 import { registerRoomRoutes } from './routes/rooms.js';
 import { registerSessionRoutes } from './routes/session.js';
 import { registerPokemonRoutes } from './routes/pokemon.js';
+import { registerBattleRoutes } from './routes/battles.js';
 import { createGateway, roomChannel, ROOM_NAMESPACE } from './realtime/gateway.js';
 import { createAuctionRuntime } from './auction/runtime.js';
 import { checkFormat, formatMetadata } from '@pokemon-draft/showdown-adapter';
@@ -55,6 +56,18 @@ export async function buildServer(env = loadEnv()) {
     });
   });
 
+  // Socket.IO compartilha a mesma HTTP server do Fastify.
+  const prisma = getPrisma({ schema: env.DATABASE_SCHEMA });
+  // O runtime do leilão usa um cliente próprio: o ticker consulta o banco em
+  // intervalos curtos e não deve disputar conexão com o caminho de requisição.
+  const auctionPrisma = createPrismaClient({ schema: env.DATABASE_SCHEMA });
+  const auctionRuntime = createAuctionRuntime({ prisma: auctionPrisma });
+  // O gateway também usa um cliente dedicado: o adapter-pg reutiliza a
+  // prepared statement sem nome na mesma conexão, e queries concorrentes no
+  // mesmo cliente misturam os parâmetros.
+  const gatewayPrisma = createPrismaClient({ schema: env.DATABASE_SCHEMA });
+  const gateway = createGateway(app.server, { env, prisma: gatewayPrisma, auction: auctionRuntime.engine });
+
   // As rotas ficam em um plugin registrado DEPOIS do rate-limit. O limitador
   // instala o hook `onRoute` quando carrega, e esse hook roda de forma
   // síncrona na declaração da rota — logo a rota precisa ser declarada depois
@@ -90,15 +103,10 @@ export async function buildServer(env = loadEnv()) {
     await registerSessionRoutes(instance, { env });
     await registerRoomRoutes(instance, { env });
     await registerPokemonRoutes(instance, { env });
+    // As rotas de batalha compartilham o serviço do gateway: a batalha
+    // iniciada por HTTP é respondida pelas decisões via Socket.IO.
+    await registerBattleRoutes(instance, { env, battles: gateway.battles });
   });
-
-  // Socket.IO compartilha a mesma HTTP server do Fastify.
-  const prisma = getPrisma({ schema: env.DATABASE_SCHEMA });
-  // O runtime do leilão usa um cliente próprio: o ticker consulta o banco em
-  // intervalos curtos e não deve disputar conexão com o caminho de requisição.
-  const auctionPrisma = createPrismaClient({ schema: env.DATABASE_SCHEMA });
-  const auctionRuntime = createAuctionRuntime({ prisma: auctionPrisma });
-  const gateway = createGateway(app.server, { env, prisma, auction: auctionRuntime.engine });
 
   // O motor do leilão transmite os eventos para a sala; o snapshot autoritativo
   // acompanha cada mudança relevante.
@@ -113,6 +121,7 @@ export async function buildServer(env = loadEnv()) {
     auctionRuntime.stop();
     await auctionPrisma.$disconnect();
     await gateway.close();
+    await gatewayPrisma.$disconnect();
   });
 
   return app;
