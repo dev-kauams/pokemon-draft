@@ -8,6 +8,7 @@ import {
   resolveSession,
 } from '../lib/session.js';
 import { getPrisma } from '../lib/prisma.js';
+import { serialQueueFor } from '../lib/serial.js';
 import type { AppEnv } from '../config.js';
 
 /**
@@ -47,6 +48,9 @@ export async function registerSessionRoutes(
 ): Promise<void> {
   const { env } = options;
   const prisma = getPrisma({ schema: env.DATABASE_SCHEMA });
+  // Fila do cliente: requisições simultâneas não podem voar no mesmo
+  // cliente Prisma (ver lib/serial.ts).
+  const db = serialQueueFor(prisma);
 
   app.post('/api/session', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (
     request: FastifyRequest,
@@ -54,10 +58,12 @@ export async function registerSessionRoutes(
   ) => {
     sessionBodySchema.parse(request.body ?? {});
 
-    const { token, session } = await createSession({
-      secret: env.SESSION_SECRET,
-      prisma,
-    });
+    const { token, session } = await db.run(() =>
+      createSession({
+        secret: env.SESSION_SECRET,
+        prisma,
+      }),
+    );
 
     reply.setCookie(SESSION_COOKIE_NAME, token, sessionCookieOptions(env));
     // O token não volta no corpo: só no cookie HttpOnly.
@@ -67,7 +73,7 @@ export async function registerSessionRoutes(
   app.delete('/api/session', async (request, reply) => {
     const token = request.cookies[SESSION_COOKIE_NAME];
     if (token) {
-      await destroySession(token, { secret: env.SESSION_SECRET, prisma });
+      await db.run(() => destroySession(token, { secret: env.SESSION_SECRET, prisma }));
     }
     reply.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
     return { ok: true, data: { ended: true } };
@@ -77,7 +83,9 @@ export async function registerSessionRoutes(
     const token = request.cookies[SESSION_COOKIE_NAME];
     if (!token) return { ok: true, data: { authenticated: false } };
 
-    const session = await resolveSession(token, { secret: env.SESSION_SECRET, prisma });
+    const session = await db.run(() =>
+      resolveSession(token, { secret: env.SESSION_SECRET, prisma }),
+    );
     if (!session) return { ok: true, data: { authenticated: false } };
 
     return { ok: true, data: { authenticated: true, sessionId: session.id, expiresAt: session.expiresAt } };

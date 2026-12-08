@@ -3,6 +3,7 @@ import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import { loadEnv } from './config.js';
 import { createPrismaClient, getPrisma } from './lib/prisma.js';
+import { serialQueueFor } from './lib/serial.js';
 import { AppError, toAppError } from './lib/errors.js';
 import { registerRoomRoutes } from './routes/rooms.js';
 import { registerSessionRoutes } from './routes/session.js';
@@ -63,7 +64,8 @@ export async function buildServer(env = loadEnv()) {
     instance.get('/health', async () => {
       let db = 'down';
       try {
-        await getPrisma({ schema: env.DATABASE_SCHEMA }).$queryRawUnsafe('SELECT 1');
+        const client = getPrisma({ schema: env.DATABASE_SCHEMA });
+        await serialQueueFor(client).run(() => client.$queryRawUnsafe('SELECT 1'));
         db = 'ok';
       } catch {
         // DB não está disponível nesta sessão; não falha o health check.

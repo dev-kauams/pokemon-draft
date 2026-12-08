@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import { catalogCoverage, getCatalogEntry, searchCatalog } from '../lib/catalog.js';
 import { getPrisma } from '../lib/prisma.js';
+import { serialQueueFor } from '../lib/serial.js';
 import { AppError } from '../lib/errors.js';
 import type { AppEnv } from '../config.js';
 
@@ -36,20 +37,25 @@ export async function registerPokemonRoutes(
 ): Promise<void> {
   const { env } = options;
   const prisma = getPrisma({ schema: env.DATABASE_SCHEMA });
+  // Fila do cliente: leituras simultâneas não podem voar no mesmo cliente
+  // Prisma (ver lib/serial.ts).
+  const db = serialQueueFor(prisma);
 
   app.get('/api/pokemon/coverage', async (_request: FastifyRequest, _reply: FastifyReply) => {
-    const coverage = await catalogCoverage(prisma);
+    const coverage = await db.run(() => catalogCoverage(prisma));
     return { ok: true, data: coverage };
   });
 
   app.get('/api/pokemon', async (request: FastifyRequest, _reply: FastifyReply) => {
     const query = searchQuerySchema.parse(request.query ?? {});
-    const result = await searchCatalog(prisma, {
-      search: query.q,
-      limit: query.limit,
-      offset: query.offset,
-      eligibleOnly: query.eligible,
-    });
+    const result = await db.run(() =>
+      searchCatalog(prisma, {
+        search: query.q,
+        limit: query.limit,
+        offset: query.offset,
+        eligibleOnly: query.eligible,
+      }),
+    );
     return {
       ok: true,
       data: {
@@ -66,7 +72,7 @@ export async function registerPokemonRoutes(
       .object({ pokemonId: z.string().trim().min(1).max(64) })
       .parse(request.params ?? {});
 
-    const entry = await getCatalogEntry(prisma, params.pokemonId);
+    const entry = await db.run(() => getCatalogEntry(prisma, params.pokemonId));
     if (!entry) {
       throw new AppError('NOT_FOUND', 'Espécie não encontrada no catálogo.');
     }

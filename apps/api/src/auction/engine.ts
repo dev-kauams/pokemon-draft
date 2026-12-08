@@ -1,4 +1,5 @@
 import type { PrismaClient } from '../lib/prisma.js';
+import { createSerialQueue, type SerialQueue } from '../lib/serial.js';
 import {
   decideUnsoldLot,
   selectQueueCandidates,
@@ -108,11 +109,27 @@ export class AuctionEngine {
   private readonly prisma: PrismaClient;
   private readonly emitter: AuctionEmitter | undefined;
   private readonly now: () => Date;
+  /**
+   * Cadeia de execução do motor.
+   *
+   * O adapter-pg reutiliza a prepared statement sem nome na mesma conexão:
+   * duas queries concorrentes no mesmo cliente Prisma misturam os parâmetros
+   * (`bind message supplies N parameters` / linhas trocadas). O motor é o
+   * único dono do seu cliente, então serializar as operações resolve.
+   */
+  /** Fila de execução do motor (ver `lib/serial.ts`). */
+  private readonly queue: SerialQueue;
 
   constructor(options: AuctionEngineOptions) {
     this.prisma = options.prisma;
     this.emitter = options.emitter;
     this.now = options.now ?? (() => new Date());
+    this.queue = createSerialQueue();
+  }
+
+  /** Serializa as operações do motor (ver comentário de `queue`). */
+  private serialize<T>(operation: () => Promise<T>): Promise<T> {
+    return this.queue.run(operation);
   }
 
   /**
@@ -123,6 +140,13 @@ export class AuctionEngine {
    * construção da fila.
    */
   async startAuction(roomId: string, rules: AuctionRules): Promise<{ lotId: string | null }> {
+    return this.serialize(() => this.startAuctionInternal(roomId, rules));
+  }
+
+  private async startAuctionInternal(
+    roomId: string,
+    rules: AuctionRules,
+  ): Promise<{ lotId: string | null }> {
     const room = await this.prisma.room.findUnique({ where: { id: roomId } });
     if (!room) throw new AuctionError('ROOM_NOT_FOUND', 'Sala não encontrada.');
     if (room.state !== 'LOBBY' && room.state !== 'PAUSED') {
@@ -216,7 +240,17 @@ export class AuctionEngine {
     amount: number;
     operationId: string;
   }): Promise<PlacedBid> {
-    const rules = await this.loadRules(input.roomId);
+    return this.serialize(() => this.placeBidInternal(input));
+  }
+
+  private async placeBidInternal(input: {
+    roomId: string;
+    memberId: string;
+    lotId: string;
+    amount: number;
+    operationId: string;
+  }): Promise<PlacedBid> {
+    const rules = await this.loadRulesInternal(input.roomId);
 
     // Idempotência (RF-11): o mesmo comando repetido não cria dois lances.
     const replay = await this.prisma.bid.findUnique({ where: { operationId: input.operationId } });
@@ -441,7 +475,15 @@ export class AuctionEngine {
    * Idempotente: só um encerrador vence o CAS sobre `state = 'ACTIVE'`.
    */
   async closeLot(roomId: string, lotId: string, rules?: AuctionRules): Promise<ClosedLot | null> {
-    const effectiveRules = rules ?? (await this.loadRules(roomId));
+    return this.serialize(() => this.closeLotInternal(roomId, lotId, rules));
+  }
+
+  private async closeLotInternal(
+    roomId: string,
+    lotId: string,
+    rules?: AuctionRules,
+  ): Promise<ClosedLot | null> {
+    const effectiveRules = rules ?? (await this.loadRulesInternal(roomId));
     const now = this.now();
 
     const outcome = await this.prisma.$transaction(
@@ -565,6 +607,10 @@ export class AuctionEngine {
 
   /** Encerra todos os lotes cujo prazo passou (cronômetro autoritativo). */
   async closeExpiredLots(): Promise<ClosedLot[]> {
+    return this.serialize(() => this.closeExpiredLotsInternal());
+  }
+
+  private async closeExpiredLotsInternal(): Promise<ClosedLot[]> {
     const now = this.now();
     // Só salas em leilão têm lote ativo: o filtro evita varrer o banco
     // inteiro a cada ciclo do ticker.
@@ -576,7 +622,8 @@ export class AuctionEngine {
 
     const closed: ClosedLot[] = [];
     for (const lot of expired) {
-      const result = await this.closeLot(lot.roomId, lot.id);
+      // Versão sem trava: o ciclo já segurou a fila do motor.
+      const result = await this.closeLotInternal(lot.roomId, lot.id);
       if (result) closed.push(result);
     }
     return closed;
@@ -668,6 +715,10 @@ export class AuctionEngine {
 
   /** Regras efetivas da sala (defaults do `shared` quando ausentes). */
   async loadRules(roomId: string): Promise<AuctionRules> {
+    return this.serialize(() => this.loadRulesInternal(roomId));
+  }
+
+  private async loadRulesInternal(roomId: string): Promise<AuctionRules> {
     const room = await this.prisma.room.findUnique({ where: { id: roomId } });
     const stored = (room?.rules ?? {}) as Partial<RoomRules>;
     return {
