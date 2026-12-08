@@ -9,6 +9,7 @@ import { registerRoomRoutes } from './routes/rooms.js';
 import { registerSessionRoutes } from './routes/session.js';
 import { registerPokemonRoutes } from './routes/pokemon.js';
 import { registerBattleRoutes } from './routes/battles.js';
+import { registerTournamentRoutes } from './routes/tournaments.js';
 import { createGateway, roomChannel, ROOM_NAMESPACE } from './realtime/gateway.js';
 import { createAuctionRuntime } from './auction/runtime.js';
 import { checkFormat, formatMetadata } from '@pokemon-draft/showdown-adapter';
@@ -106,6 +107,9 @@ export async function buildServer(env = loadEnv()) {
     // As rotas de batalha compartilham o serviço do gateway: a batalha
     // iniciada por HTTP é respondida pelas decisões via Socket.IO.
     await registerBattleRoutes(instance, { env, battles: gateway.battles });
+    // O torneio usa o mesmo serviço do gateway: a classificação é atualizada
+    // quando a batalha termina.
+    await registerTournamentRoutes(instance, { env, tournaments: gateway.tournaments });
   });
 
   // O motor do leilão transmite os eventos para a sala; o snapshot autoritativo

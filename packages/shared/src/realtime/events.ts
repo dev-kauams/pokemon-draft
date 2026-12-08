@@ -11,6 +11,8 @@ export const CLIENT_EVENTS = {
   AUCTION_PASS: 'auction:pass',
   TEAM_SELECT_PRESET: 'team:select-preset',
   TEAM_CONFIRM: 'team:confirm',
+  TOURNAMENT_CONFIGURE: 'tournament:configure',
+  TOURNAMENT_START: 'tournament:start',
   BATTLE_CHOOSE: 'battle:choose',
 } as const;
 

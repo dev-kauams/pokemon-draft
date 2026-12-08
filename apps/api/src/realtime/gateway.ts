@@ -12,6 +12,7 @@ import { buildRoomSnapshot } from './snapshot.js';
 import { AuctionEngine, AuctionError } from '../auction/engine.js';
 import { TeamService } from '../team/service.js';
 import { BattleService } from '../battle/service.js';
+import { TournamentService } from '../tournament/service.js';
 import type { AppEnv } from '../config.js';
 
 /**
@@ -55,6 +56,14 @@ const battleChooseSchema = z.object({
   operationId: z.string().min(1).max(128),
 });
 
+const tournamentConfigureSchema = z.object({
+  format: z.enum(['ELIMINATION', 'ROUND_ROBIN']),
+});
+
+const tournamentStartSchema = z.object({
+  seed: z.string().optional(),
+});
+
 export interface GatewayOptions {
   env: AppEnv;
   prisma?: PrismaClient;
@@ -64,6 +73,8 @@ export interface GatewayOptions {
   teams?: TeamService;
   /** Serviço de batalhas injetado. */
   battles?: BattleService;
+  /** Serviço de torneios injetado. */
+  tournaments?: TournamentService;
 }
 
 export interface Gateway {
@@ -72,6 +83,8 @@ export interface Gateway {
   teams: TeamService;
   /** Serviço de batalhas (para as rotas HTTP). */
   battles: BattleService;
+  /** Serviço de torneios (para as rotas HTTP). */
+  tournaments: TournamentService;
   close(): Promise<void>;
 }
 
@@ -111,6 +124,12 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
   const teamPrisma = options.teams ? null : createPrismaClient({ schema: env.DATABASE_SCHEMA });
   const teams = options.teams ?? new TeamService({ prisma: teamPrisma! });
 
+  // O serviço de torneios usa um cliente próprio: a classificação é gravada
+  // quando a batalha termina e não disputa prepared statement com o gateway.
+  const tournamentPrisma = options.tournaments ? null : createPrismaClient({ schema: env.DATABASE_SCHEMA });
+  const tournaments =
+    options.tournaments ?? new TournamentService({ prisma: tournamentPrisma! });
+
   // O serviço de batalhas usa um cliente próprio e o emissor do gateway:
   // eventos públicos vão para a sala, privados apenas para o participante.
   const battlePrisma = options.battles ? null : createPrismaClient({ schema: env.DATABASE_SCHEMA });
@@ -133,6 +152,16 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
             .to(memberChannel(memberId))
             .emit(SERVER_EVENTS.BATTLE_PRIVATE_REQUEST, { matchId, type: event, payload });
         },
+      },
+      // Resultado final confirmado pelo simulador: a classificação do
+      // torneio é atualizada e a chave avança (RF-24/RF-25).
+      onMatchCompleted: async (matchId) => {
+        const applied = await tournaments.applyResult(matchId);
+        if (!applied) return;
+        namespace.to(roomChannel(applied.roomId)).emit(SERVER_EVENTS.TOURNAMENT_UPDATED, {
+          roomId: applied.roomId,
+          tournament: applied.snapshot,
+        });
       },
     });
 
@@ -287,6 +316,52 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
       }
     });
 
+    socket.on(CLIENT_EVENTS.TOURNAMENT_CONFIGURE, async (
+      payload: unknown,
+      ack?: (r: AckResult<unknown>) => void,
+    ) => {
+      try {
+        const body = tournamentConfigureSchema.parse(payload ?? {});
+        const member = await db.run(() => requireCurrentMembership(prisma, state));
+        const roomId = state.roomId!;
+
+        const result = await tournaments.configure({
+          roomId,
+          memberId: member.id,
+          format: body.format,
+        });
+
+        namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.TOURNAMENT_UPDATED, result);
+        ack?.({ ok: true, data: result });
+      } catch (error) {
+        ack?.({ ok: false, error: toAckError(error) });
+      }
+    });
+
+    socket.on(CLIENT_EVENTS.TOURNAMENT_START, async (
+      payload: unknown,
+      ack?: (r: AckResult<unknown>) => void,
+    ) => {
+      try {
+        const body = tournamentStartSchema.parse(payload ?? {});
+        const member = await db.run(() => requireCurrentMembership(prisma, state));
+        const roomId = state.roomId!;
+
+        const result = await tournaments.start({
+          roomId,
+          memberId: member.id,
+          ...(body.seed === undefined ? {} : { seed: body.seed }),
+        });
+
+        namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.TOURNAMENT_UPDATED, result);
+        const snapshot = await db.run(() => buildRoomSnapshot(roomId, { prisma }));
+        namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
+        ack?.({ ok: true, data: result });
+      } catch (error) {
+        ack?.({ ok: false, error: toAckError(error) });
+      }
+    });
+
     socket.on(CLIENT_EVENTS.BATTLE_CHOOSE, async (
       payload: unknown,
       ack?: (r: AckResult<unknown>) => void,
@@ -340,12 +415,15 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
     io,
     teams,
     battles,
+    tournaments,
     close: async () => {
       await io.close();
       // Cliente exclusivo do serviço de equipes (criado aqui).
       await teamPrisma?.$disconnect();
       // Cliente exclusivo do serviço de batalhas (criado aqui).
       await battlePrisma?.$disconnect();
+      // Cliente exclusivo do serviço de torneios (criado aqui).
+      await tournamentPrisma?.$disconnect();
     },
   };
 }

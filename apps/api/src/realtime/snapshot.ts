@@ -4,9 +4,12 @@ import type {
   RoomMemberView,
   RoomRules,
   RoomSnapshot,
+  StandingView,
   TeamSnapshotView,
   TeamState,
+  TournamentSnapshot,
 } from '@pokemon-draft/shared';
+import type { BracketMatch } from '@pokemon-draft/domain';
 import {
   DEFAULT_BID_EXTENSION_SECONDS,
   DEFAULT_BID_EXTENSION_WINDOW_SECONDS,
@@ -136,6 +139,36 @@ export async function buildRoomSnapshot(
     version: team.version,
   }));
 
+  // Torneio persistido: chave e classificação (README RF-22 a RF-25).
+  const tournamentRow = await prisma.tournament.findUnique({
+    where: { roomId: room.id },
+    include: { matches: { orderBy: [{ round: 'asc' }, { createdAt: 'asc' }] } },
+  });
+
+  const tournament: TournamentSnapshot | null = tournamentRow
+    ? {
+        format: tournamentRow.format as TournamentSnapshot['format'],
+        state: tournamentRow.state,
+        championId: tournamentRow.championId,
+        bracket: readBracket(tournamentRow.bracket).rounds.map((round, index) => ({
+          round: index + 1,
+          matches: round.map((match) => {
+            const persisted = tournamentRow.matches.find(
+              (entry) => entry.bracketMatchId === match.id,
+            );
+            return {
+              id: match.id,
+              player1Id: match.player1Id,
+              player2Id: match.player2Id,
+              state: persisted?.state ?? 'PENDING',
+              winnerId: persisted?.winnerId ?? null,
+            };
+          }),
+        })),
+        standings: readStandings(tournamentRow.standings),
+      }
+    : null;
+
   return {
     roomId: room.id,
     inviteCode: room.code,
@@ -144,8 +177,23 @@ export async function buildRoomSnapshot(
     members,
     auction,
     teams: teamViews,
-    tournament: null,
+    tournament,
   };
+}
+
+/** Lê a chave persistida do torneio. */
+function readBracket(value: unknown): { rounds: BracketMatch[][] } {
+  const parsed = (value ?? {}) as { rounds?: BracketMatch[][] };
+  return { rounds: Array.isArray(parsed.rounds) ? parsed.rounds : [] };
+}
+
+/** Lê a classificação persistida do torneio. */
+function readStandings(value: unknown): StandingView[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(
+    (entry): entry is StandingView =>
+      typeof entry === 'object' && entry !== null && typeof (entry as StandingView).memberId === 'string',
+  );
 }
 
 export function buildRoomRules(stored: unknown): RoomRules {

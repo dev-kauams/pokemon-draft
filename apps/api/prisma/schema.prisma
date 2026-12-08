@@ -56,6 +56,7 @@ model Member {
   matchesAsP1 Match[] @relation("MatchP1")
   matchesAsP2 Match[] @relation("MatchP2")
   matchesWon Match[] @relation("MatchWinner")
+  tournamentsWon Tournament[] @relation("TournamentChampion")
 
   @@index([roomId])
 }
@@ -231,19 +232,38 @@ model Match {
   turns      Int      @default(0)
   score      Json     @default("{}") // pontos corrida 3/1/0
   resultJson Json     @default("{}") // log bruto + resultado do simulador
+  /// Identificador da partida dentro do torneio (ex.: "R1M1", "RR1M1").
+  bracketMatchId String?
+  /// Rodada do torneio (1-based).
+  round       Int      @default(1)
+  /// Resultado já aplicado à classificação do torneio (RF-25).
+  resultAppliedAt DateTime?
   createdAt  DateTime @default(now())
 
   @@index([roomId])
   @@index([tournamentId])
+  @@index([tournamentId, bracketMatchId])
 }
 
 model Tournament {
   id        String   @id @default(cuid())
   roomId    String   @unique
   room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
-  format    String   @default("ROUND_ROBIN") // ROUND_ROBIN | BRACKET
-  state     String   @default("PENDING")
+  format    String   @default("ROUND_ROBIN") // ELIMINATION | ROUND_ROBIN
+  state     String   @default("PENDING") // PENDING | IN_PROGRESS | COMPLETED | CANCELLED
   standings Json     @default("[]")
+  /// Chave gerada e persistida (RF-23): rodada, slot e origem de cada partida.
+  bracket   Json     @default("{}")
+  /// Participantes confirmados, na ordem de semente.
+  participants Json  @default("[]")
+  /// Campeão do torneio.
+  championId String?
+  champion   Member? @relation("TournamentChampion", fields: [championId], references: [id], onDelete: SetNull)
+  /// Semente usada na geração da chave (reprodutibilidade).
+  seed       String?
+  startedAt  DateTime?
+  completedAt DateTime?
   createdAt DateTime @default(now())
+  updatedAt  DateTime @updatedAt
   matches   Match[]
 }
