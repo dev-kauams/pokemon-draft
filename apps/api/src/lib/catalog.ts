@@ -204,19 +204,20 @@ export async function searchCatalog(
       : {}),
   };
 
-  const [rows, total, presets] = await Promise.all([
-    prisma.pokemonCatalog.findMany({
-      where,
-      orderBy: [{ num: 'asc' }, { id: 'asc' }],
-      skip: options.offset,
-      take: options.limit,
-    }),
-    prisma.pokemonCatalog.count({ where }),
-    prisma.preset.findMany({
-      where: { validatedAt: { not: null } },
-      select: { pokemonId: true },
-    }),
-  ]);
+  // Queries sequenciais: o adapter-pg reusa a prepared statement sem nome na
+  // mesma conexão, e queries concorrentes no mesmo cliente podem misturar
+  // parâmetros (`bind message supplies N parameters`).
+  const rows = await prisma.pokemonCatalog.findMany({
+    where,
+    orderBy: [{ num: 'asc' }, { id: 'asc' }],
+    skip: options.offset,
+    take: options.limit,
+  });
+  const total = await prisma.pokemonCatalog.count({ where });
+  const presets = await prisma.preset.findMany({
+    where: { validatedAt: { not: null } },
+    select: { pokemonId: true },
+  });
 
   const withPreset = new Set(
     presets.map((preset) => preset.pokemonId).filter((id): id is string => id !== null),
@@ -249,18 +250,18 @@ export async function getCatalogEntry(
 
 /** Relatório de cobertura do catálogo (RF-05). */
 export async function catalogCoverage(prisma: PrismaClient): Promise<CatalogCoverage> {
-  const [totalCataloged, totalEligible, presets, eligibleRows] = await Promise.all([
-    prisma.pokemonCatalog.count(),
-    prisma.pokemonCatalog.count({ where: { eligible: true } }),
-    prisma.preset.findMany({
-      where: { validatedAt: { not: null } },
-      select: { pokemonId: true },
-    }),
-    prisma.pokemonCatalog.findMany({
-      where: { eligible: true },
-      select: { id: true },
-    }),
-  ]);
+  // Queries sequenciais (ver `searchCatalog`): evita a corrida de prepared
+  // statement quando várias requisições usam o mesmo cliente.
+  const totalCataloged = await prisma.pokemonCatalog.count();
+  const totalEligible = await prisma.pokemonCatalog.count({ where: { eligible: true } });
+  const presets = await prisma.preset.findMany({
+    where: { validatedAt: { not: null } },
+    select: { pokemonId: true },
+  });
+  const eligibleRows = await prisma.pokemonCatalog.findMany({
+    where: { eligible: true },
+    select: { id: true },
+  });
 
   const withPreset = new Set(
     presets.map((preset) => preset.pokemonId).filter((id): id is string => id !== null),

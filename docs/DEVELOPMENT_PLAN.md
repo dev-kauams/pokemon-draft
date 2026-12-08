@@ -68,11 +68,32 @@
 
 ## Fase 3 — Leilão funcional
 
-- [ ] Fila de lotes persistida, um lote ativo por sala.
-- [ ] Lances com idempotência (`operationId`) e ordem serializável.
-- [ ] Cronômetro autoritativo (`endsAt`) com extensão no período final.
-- [ ] Liquidação transacional: débito, ledger, aquisição, reserva de espécie-base.
-- [ ] Fila de lotes não vendidos sem loop infinito.
+- [x] Fila de lotes persistida, um lote ativo por sala.
+      `Lot` ganha `position`, `pokemonId`, `baseSpecies`, `minBid`, `retryCount`
+      e estados `QUEUED | ACTIVE | SOLD | UNSOLD`. A fila é criada a partir do
+      catálogo elegível (`catalog:import`), com **um lote por espécie-base** —
+      a exclusividade de sala (RF-06) fica garantida pela própria fila.
+      Só o anfitrião inicia o leilão (`auction:start`), com todos prontos.
+- [x] Lances com idempotência (`operationId`) e ordem serializável.
+      `Bid.operationId` é único; o comando repetido devolve o lance aceito
+      (`idempotentReplay`). `Bid.sequence` é único por lote (`@@unique`) e
+      grava a ordem de aceitação; a transação roda em `Serializable` e
+      confirma o lance com compare-and-swap em `Lot.currentBid` — lance
+      concorrente é revalidado, nunca aceito sobre um estado obsoleto.
+- [x] Cronômetro autoritativo (`endsAt`) com extensão no período final.
+      O ticker do runtime (`apps/api/src/auction/runtime.ts`) fecha os lotes
+      expirados a cada segundo; `closeLot` é idempotente (CAS em
+      `state = 'ACTIVE'`). Lance aceito na janela final soma a extensão ao
+      prazo e transmite `auction:timer-updated`.
+- [x] Liquidação transacional: débito, ledger, aquisição, reserva de espécie-base.
+      A liquidação debita o saldo uma única vez, grava `LedgerEntry` `DEBIT`,
+      marca o lote `SOLD` com vencedor e preço final, e vincula a espécie-base
+      ao vencedor. A exclusividade é revalidada na transação.
+- [x] Fila de lotes não vendidos sem loop infinito.
+      Lote sem lance volta ao fim da fila com `retryCount`++; ao passar de
+      `unsoldLotMaxRetries` (padrão 2) é descartado como `UNSOLD`. Fila
+      esgotada com vagas em aberto pausa a sala (`PAUSED`); com todos
+      completos, a sala vai para `TEAM_BUILD` (RF-14).
 
 ## Fase 4 — Presets e Team Builder
 

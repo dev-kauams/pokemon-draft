@@ -3,9 +3,13 @@ import { getPrisma } from './prisma.js';
 import type { PrismaClient } from './prisma.js';
 import { AppError } from './errors.js';
 import {
+  DEFAULT_BID_EXTENSION_SECONDS,
+  DEFAULT_BID_EXTENSION_WINDOW_SECONDS,
   DEFAULT_INITIAL_BUDGET,
   DEFAULT_LOT_DURATION_SECONDS,
   DEFAULT_MIN_BID,
+  DEFAULT_UNSOLD_LOT_MAX_RETRIES,
+  MAX_PARTICIPANTS,
   TEAM_SIZE,
 } from '@pokemon-draft/shared';
 
@@ -27,6 +31,10 @@ export interface RoomRules {
   minBid: number;
   lotDurationSeconds: number;
   teamSize: number;
+  maxParticipants: number;
+  bidExtensionSeconds: number;
+  bidExtensionWindowSeconds: number;
+  unsoldLotMaxRetries: number;
 }
 
 /** Forma persistida em `Room.rules` (JSON). */
@@ -44,6 +52,10 @@ export const DEFAULT_ROOM_RULES: RoomRules = {
   minBid: DEFAULT_MIN_BID,
   lotDurationSeconds: DEFAULT_LOT_DURATION_SECONDS,
   teamSize: TEAM_SIZE,
+  maxParticipants: MAX_PARTICIPANTS,
+  bidExtensionSeconds: DEFAULT_BID_EXTENSION_SECONDS,
+  bidExtensionWindowSeconds: DEFAULT_BID_EXTENSION_WINDOW_SECONDS,
+  unsoldLotMaxRetries: DEFAULT_UNSOLD_LOT_MAX_RETRIES,
 };
 
 /**

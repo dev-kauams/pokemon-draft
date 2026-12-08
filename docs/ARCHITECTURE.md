@@ -2,7 +2,9 @@
 
 > Estado: Fase 0 (auditoria + contratos), Fase 1 (persistência, sessão, salas,
 > rate limit e gateway Socket.IO), Fase 2 (catálogo do Dex, presets validados e
-> relatório de cobertura) e prova técnica do simulador.
+> relatório de cobertura), Fase 3 (leilão funcional: fila persistida, lances
+> idempotentes, cronômetro autoritativo e liquidação transacional) e prova
+> técnica do simulador.
 > Este documento reflete a implementação real do repositório.
 
 ## 1. Estado real do repositório
@@ -307,7 +309,63 @@ Payloads seguem o envelope `{ ok: true, data }`; `404` para espécie ausente e
 As 321 espécies não elegíveis são: formas cosméticas, formas temporárias de
 batalha e espécies fora do National Dex do formato (tier `Illegal`).
 
-## 12. Divergências e limitações conhecidas
+## 12. Leilão funcional (Fase 3)
+
+### 12.1 Motor do leilão
+
+`apps/api/src/auction/engine.ts` (`AuctionEngine`) concentra a autoridade do
+leilão; `apps/api/src/auction/runtime.ts` (`createAuctionRuntime`) mantém o
+motor vivo e roda o **cronômetro autoritativo**. As regras puras de fila,
+janela de extensão e requeue estão em `packages/domain/src/auction/queue.ts`.
+
+| Passo | Implementação |
+|---|---|
+| Fila (RF-07) | `startAuction` monta a fila a partir de `PokemonCatalog` elegível **com preset validado**, com um lote por espécie-base e ordem persistida em `Lot.position` |
+| Ativação | Só um lote `ACTIVE` por sala; `endsAt` gravado no ato |
+| Lance (RF-09/RF-11) | `placeBid` valida dentro da transação (`Serializable`), confirma com compare-and-swap em `Lot.currentBid` e grava `Bid.sequence` (único por lote) |
+| Idempotência (RF-11) | `Bid.operationId` é único; o comando repetido devolve o lance aceito com `idempotentReplay: true` |
+| Cronômetro (RF-12) | Ticker de 1 s fecha lotes expirados; `closeLot` é idempotente (CAS em `state = 'ACTIVE'`); lance na janela final soma a extensão |
+| Liquidação (RF-13) | Débito único no saldo, `LedgerEntry` `DEBIT`, lote `SOLD` com vencedor e preço final, exclusividade de espécie-base revalidada |
+| Fila sem loop (RF-13) | Lote sem lance volta ao fim da fila com `retryCount`++; acima de `unsoldLotMaxRetries` é descartado como `UNSOLD`; fila esgotada pausa a sala (`PAUSED`) ou vai a `TEAM_BUILD` (RF-14) |
+
+### 12.2 Eventos
+
+| Evento | Direção | Conteúdo |
+|---|---|---|
+| `auction:start` | cliente → servidor | Só o anfitrião; exige todos prontos e ao menos `MIN_PARTICIPANTS` |
+| `auction:bid` | cliente → servidor | `{ lotId, amount, operationId }`; responde o lance aceito ou o código de recusa |
+| `auction:lot-started` | servidor → sala | Lote ativado, com `endsAt` e `minBid` |
+| `auction:bid-accepted` | servidor → sala | Lance aceito, com `sequence` e novo prazo |
+| `auction:timer-updated` | servidor → sala | Novo `endsAt` após extensão |
+| `auction:lot-ended` | servidor → sala | Lote `SOLD`/`UNSOLD`, vencedor, preço final e próximo lote |
+| `auction:state-updated` | servidor → sala | Estado da sala (`AUCTION`, `PAUSED`, `TEAM_BUILD`) |
+
+### 12.3 Persistência (Fase 3)
+
+Migration `20261207000000_auction`:
+
+- `Lot`: `pokemonId`, `baseSpecies`, `position`, `minBid`, `winnerId`,
+  `finalPrice`, `closedReason`, `retryCount`, `startsAt`, `closedAt`.
+- `Bid`: `sequence` (único por lote) e `acceptedAt`.
+- FK `Lot.winnerId → Member.id` com `onDelete: SetNull`.
+
+A aquisição do participante é derivada dos lotes `SOLD` (`winnerId`), e a
+reserva de espécie-base vem de `Lot.baseSpecies` — não há tabela extra.
+
+### 12.4 Concorrência
+
+- **Ordem serializável**: transação `Serializable` + compare-and-swap em
+  `Lot.currentBid`; um lance concorrente é revalidado contra o novo estado
+  (rejeitado com `NOT_ABOVE_HIGHEST` quando não supera).
+- **Fechamento único**: `closeLot` só vence o CAS em `state = 'ACTIVE'`; várias
+  instâncias do servidor podem rodar o ticker sem liquidar duas vezes.
+- **Prepared statement**: o adapter-pg reusa a prepared statement sem nome na
+  mesma conexão — queries concorrentes no mesmo cliente podem misturar
+  parâmetros (`bind message supplies N parameters`). Por isso as leituras do
+  catálogo são sequenciais e o runtime do leilão usa um **cliente Prisma
+  próprio**, separado do caminho de requisição.
+
+## 13. Divergências e limitações conhecidas
 
 - **Requisito de Node**: o README cita `>=22.18.0` a partir do repositório upstream do
   Showdown; o pacote npm `pokemon-showdown@0.11.11` declara `engines.node >=16.0.0`.
@@ -331,9 +389,9 @@ batalha e espécies fora do National Dex do formato (tier `Illegal`).
   `Session.id` (uma sessão = um participante). A migration
   `20261202000000_session` faz o backfill dos membros legados com sessões já
   expiradas e sem token conhecido — não podem ser reutilizadas.
-- **Gateway Socket.IO incompleto**: existem apenas `room:join` e `room:ready`.
-  Falta o lobby completo (remoção de participante, fechamento do lobby, início do
-  leilão), a reconexão e o resto do protocolo de eventos.
+- **Gateway Socket.IO incompleto**: existem `room:join`, `room:ready`,
+  `auction:start` e `auction:bid`. Falta a remoção de participante do lobby, a
+  reconexão e o resto do protocolo de eventos.
 - **Catálogo é só leitura**: a importação é um comando administrativo
   (`catalog:import`); não há rota HTTP para importar nem trigger automático.
   A elegibilidade e os presets foram calculados com a versão 0.11.11 do
@@ -341,20 +399,20 @@ batalha e espécies fora do National Dex do formato (tier `Illegal`).
 - **Presets automáticos são genéricos**: spread neutro de EVs e movimentos por
   poder de base. Não são "melhores" nem otimizados (RF-18); presets manuais
   alternativos (atacante físico, defensivo, suporte) ainda não existem.
-- **Fases 2+**: frontend, leilão, Team Builder, batalhas no backend e
-  torneio persistido ainda não existem. Detalhamento em `docs/DEVELOPMENT_PLAN.md`.
+- **Fases 4+**: frontend, Team Builder, batalhas no backend e torneio
+  persistido ainda não existem. Detalhamento em `docs/DEVELOPMENT_PLAN.md`.
 
-## 13. Estado verificado (2026-12-02)
+## 14. Estado verificado (2026-12-07)
 
 | Verificação | Resultado |
 |---|---|
 | `pnpm -r build` | 4 projetos, sucesso |
 | `pnpm -r typecheck` | 4 projetos, sucesso |
-| `pnpm -r test` | `shared` 0 testes (sem arquivos), `domain` 22/22, `showdown-adapter` 34/34, `api` 3/3 sem banco — 59 testes |
-| `vitest run` (api, com `DATABASE_URL` real) | `api` 31/31 — inclui 28 testes de integração contra PostgreSQL real (schema isolado `pd_test_1`) |
+| `pnpm -r test` | `shared` 0 testes (sem arquivos), `domain` 32/32, `showdown-adapter` 34/34, `api` 3/3 sem banco — 69 testes |
+| `vitest run` (api, com `DATABASE_URL` real) | `api` 35/35 — inclui 32 testes de integração contra PostgreSQL real, em paralelo e em série |
 | `pnpm proof:battle` | formato `gen9nationaldexag` confirmado, 2 equipes válidas, batalha concluída (`vencedor=p2`), 200 linhas públicas e 17/21 eventos privados por lado |
-| `prisma migrate deploy` | migrations `20261201000000_init`, `20261202000000_session` e `20261203000000_catalog_presets` aplicadas em PostgreSQL real (schema `pd_test_1`) |
+| `prisma migrate deploy` | migrations `20261201000000_init`, `20261202000000_session`, `20261203000000_catalog_presets` e `20261207000000_auction` aplicadas em PostgreSQL real |
 | `pnpm --filter @pokemon-draft/api run catalog:import` | 1517 catalogadas, 1196 elegíveis, 1196 com preset validado, 0 pendências |
 
-**Total com banco:** 22 (domínio) + 34 (adaptador) + 31 (api) = 87 testes, todos
+**Total com banco:** 32 (domínio) + 34 (adaptador) + 35 (api) = 101 testes, todos
 passando.

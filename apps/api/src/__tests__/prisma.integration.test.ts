@@ -43,11 +43,22 @@ describeDb('Prisma — persistência (Fase 1)', () => {
     });
 
     const lot = await prisma.lot.create({
-      data: { roomId: room.id, species: 'garchomp' },
+      data: {
+        roomId: room.id,
+        species: 'Garchomp',
+        pokemonId: 'garchomp',
+        baseSpecies: 'garchomp',
+      },
     });
 
     const bid = await prisma.bid.create({
-      data: { lotId: lot.id, memberId: member.id, amount: 10, operationId: `op-${lot.id}` },
+      data: {
+        lotId: lot.id,
+        memberId: member.id,
+        amount: 10,
+        operationId: `op-${lot.id}`,
+        sequence: 1,
+      },
     });
 
     await prisma.ledgerEntry.create({

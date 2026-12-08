@@ -52,6 +52,7 @@ model Member {
   bids     Bid[]
   ledger   LedgerEntry[]
   teams    Team[]
+  lotsWon  Lot[]      @relation("LotWinner")
   matchesAsP1 Match[] @relation("MatchP1")
   matchesAsP2 Match[] @relation("MatchP2")
   matchesWon Match[] @relation("MatchWinner")
@@ -63,16 +64,29 @@ model Lot {
   id             String   @id @default(cuid())
   roomId         String
   room           Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
-  species        String
+  species        String   // nome exibido da espécie/forma
+  pokemonId      String   // id do catálogo (PokemonCatalog.id)
+  baseSpecies    String   // espécie-base normalizada (RF-06)
+  position       Int      @default(0) // ordem persistida na fila (RF-07)
   state          String   @default("QUEUED") // QUEUED | ACTIVE | SOLD | UNSOLD
+  minBid         Int      @default(1)
   currentBid     Int      @default(0)
   currentBidderId String? // quem deu o maior lance
+  winnerId       String?  // vencedor na liquidação (RF-13)
+  winner         Member?  @relation("LotWinner", fields: [winnerId], references: [id], onDelete: SetNull)
+  finalPrice     Int?
+  closedReason   String?  // motivo do encerramento sem venda (RF-13/RF-15)
+  retryCount     Int      @default(0) // tentativas de um lote não vendido (RF-13)
+  startsAt       DateTime?
   endsAt         DateTime?
+  closedAt       DateTime?
   extensionCount Int      @default(0)
 
   bids Bid[]
 
   @@index([roomId])
+  @@index([roomId, state])
+  @@index([roomId, position])
 }
 
 model Bid {
@@ -83,8 +97,11 @@ model Bid {
   member     Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
   amount     Int
   operationId String  @unique     // idempotência de lance
+  sequence   Int      @default(0) // ordem serializável dentro do lote (RF-11)
+  acceptedAt DateTime @default(now())
   createdAt  DateTime @default(now())
 
+  @@unique([lotId, sequence])
   @@index([lotId])
   @@index([operationId])
 }

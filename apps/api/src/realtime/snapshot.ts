@@ -8,9 +8,12 @@ import type {
   TeamState,
 } from '@pokemon-draft/shared';
 import {
+  DEFAULT_BID_EXTENSION_SECONDS,
+  DEFAULT_BID_EXTENSION_WINDOW_SECONDS,
   DEFAULT_INITIAL_BUDGET,
   DEFAULT_LOT_DURATION_SECONDS,
   DEFAULT_MIN_BID,
+  DEFAULT_UNSOLD_LOT_MAX_RETRIES,
   MAX_PARTICIPANTS,
   TEAM_SIZE,
 } from '@pokemon-draft/shared';
@@ -41,27 +44,26 @@ export async function buildRoomSnapshot(
     where: { id: roomId },
     include: {
       members: { orderBy: { joinedAt: 'asc' } },
-      lots: { orderBy: { id: 'asc' } },
+      lots: { orderBy: { position: 'asc' } },
     },
   });
   if (!room) return null;
 
-  const memberIds = room.members.map((m) => m.id);
-
-  // Aquisições: lotes vendidos, com a espécie-base normalizada.
+  // Aquisições: lotes vendidos, com a espécie-base normalizada (RF-06).
   const soldLots = room.lots.filter((lot) => lot.state === 'SOLD');
-  const bidsByLot = await prisma.bid.findMany({
-    where: { lotId: { in: soldLots.map((lot) => lot.id) } },
-    orderBy: { createdAt: 'asc' },
-  });
-
   const acquiredByMember = new Map<string, Array<{ pokemonId: string; baseSpecies: string }>>();
   for (const lot of soldLots) {
-    if (!lot.currentBidderId) continue;
-    const list = acquiredByMember.get(lot.currentBidderId) ?? [];
-    list.push({ pokemonId: lot.id, baseSpecies: lot.species });
-    acquiredByMember.set(lot.currentBidderId, list);
+    if (!lot.winnerId) continue;
+    const list = acquiredByMember.get(lot.winnerId) ?? [];
+    list.push({ pokemonId: lot.pokemonId, baseSpecies: lot.baseSpecies });
+    acquiredByMember.set(lot.winnerId, list);
   }
+
+  // Histórico recente de lances (RF-15): todos os lotes, ordem de aceitação.
+  const recentBidRows = await prisma.bid.findMany({
+    where: { lot: { roomId } },
+    orderBy: [{ acceptedAt: 'asc' }, { id: 'asc' }],
+  });
 
   const connected = options.connectedMemberIds ?? new Set<string>();
 
@@ -81,29 +83,32 @@ export async function buildRoomSnapshot(
 
   const activeLot = room.lots.find((lot) => lot.state === 'ACTIVE') ?? null;
   const queuedLots = room.lots.filter((lot) => lot.state === 'QUEUED');
-  const recentBids = bidsByLot
+  const recentBids = recentBidRows
     .slice(-20)
-    .map((bid, index) => ({
+    .map((bid) => ({
       id: bid.id,
       lotId: bid.lotId,
       bidderId: bid.memberId,
       amount: bid.amount,
-      sequence: index + 1,
-      acceptedAt: bid.createdAt.toISOString(),
+      sequence: bid.sequence,
+      acceptedAt: bid.acceptedAt.toISOString(),
     }));
 
   const auction: AuctionSnapshot = {
     currentLot: activeLot
       ? {
           id: activeLot.id,
-          position: room.lots.indexOf(activeLot) + 1,
+          position: activeLot.position + 1,
           state: activeLot.state as LotState,
-          pokemonId: activeLot.id,
+          pokemonId: activeLot.pokemonId,
           pokemonName: activeLot.species,
-          baseSpecies: activeLot.species,
+          baseSpecies: activeLot.baseSpecies,
           endsAt: activeLot.endsAt ? activeLot.endsAt.toISOString() : null,
           highestBid: activeLot.currentBid > 0 ? activeLot.currentBid : null,
           highestBidderId: activeLot.currentBidderId,
+          minBid: activeLot.minBid,
+          extensionCount: activeLot.extensionCount,
+          retryCount: activeLot.retryCount,
         }
       : null,
     lotQueueLength: queuedLots.length,
@@ -141,7 +146,10 @@ export function buildRoomRules(stored: unknown): RoomRules {
     teamSize: rules.teamSize ?? TEAM_SIZE,
     minBid: rules.minBid ?? DEFAULT_MIN_BID,
     lotDurationSeconds: rules.lotDurationSeconds ?? DEFAULT_LOT_DURATION_SECONDS,
-    bidExtensionSeconds: rules.bidExtensionSeconds ?? 5,
+    bidExtensionSeconds: rules.bidExtensionSeconds ?? DEFAULT_BID_EXTENSION_SECONDS,
+    bidExtensionWindowSeconds:
+      rules.bidExtensionWindowSeconds ?? DEFAULT_BID_EXTENSION_WINDOW_SECONDS,
+    unsoldLotMaxRetries: rules.unsoldLotMaxRetries ?? DEFAULT_UNSOLD_LOT_MAX_RETRIES,
     formatId: rules.formatId ?? 'gen9nationaldexag',
     tournamentFormat: rules.tournamentFormat ?? 'ROUND_ROBIN',
   };

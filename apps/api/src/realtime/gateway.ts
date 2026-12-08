@@ -8,6 +8,7 @@ import { getPrisma } from '../lib/prisma.js';
 import type { PrismaClient } from '../lib/prisma.js';
 import { AppError, toAppError } from '../lib/errors.js';
 import { buildRoomSnapshot } from './snapshot.js';
+import { AuctionEngine, AuctionError } from '../auction/engine.js';
 import type { AppEnv } from '../config.js';
 
 /**
@@ -29,9 +30,17 @@ const readySchema = z.object({
   ready: z.boolean(),
 });
 
+const bidSchema = z.object({
+  lotId: z.string().min(1),
+  amount: z.number().int(),
+  operationId: z.string().min(1).max(128),
+});
+
 export interface GatewayOptions {
   env: AppEnv;
   prisma?: PrismaClient;
+  /** Motor do leilão injetado (permite testes sem ticker). */
+  auction?: AuctionEngine;
 }
 
 export interface Gateway {
@@ -64,6 +73,8 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
   });
 
   const namespace = io.of(ROOM_NAMESPACE);
+
+  const auction = options.auction ?? new AuctionEngine({ prisma });
 
   namespace.use(async (socket, next) => {
     const token = readSessionCookie(socket);
@@ -121,6 +132,46 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
         const snapshot = await buildRoomSnapshot(state.roomId!, { prisma });
         namespace.to(roomChannel(state.roomId!)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
         ack?.({ ok: true, data: { ready: updated.ready } });
+      } catch (error) {
+        ack?.({ ok: false, error: toAckError(error) });
+      }
+    });
+
+    socket.on(CLIENT_EVENTS.AUCTION_START, async (payload: unknown, ack?: (r: AckResult<unknown>) => void) => {
+      try {
+        const member = await requireCurrentMembership(prisma, state);
+        const roomId = state.roomId!;
+        await requireHost(prisma, roomId, member.id);
+
+        const rules = await auction.loadRules(roomId);
+        const result = await auction.startAuction(roomId, rules);
+
+        const snapshot = await buildRoomSnapshot(roomId, { prisma });
+        namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
+        ack?.({ ok: true, data: { lotId: result.lotId } });
+      } catch (error) {
+        ack?.({ ok: false, error: toAckError(error) });
+        socket.emit(SERVER_EVENTS.SYSTEM_ERROR, toAckError(error));
+      }
+    });
+
+    socket.on(CLIENT_EVENTS.AUCTION_BID, async (payload: unknown, ack?: (r: AckResult<unknown>) => void) => {
+      try {
+        const body = bidSchema.parse(payload ?? {});
+        const member = await requireCurrentMembership(prisma, state);
+        const roomId = state.roomId!;
+
+        const bid = await auction.placeBid({
+          roomId,
+          memberId: member.id,
+          lotId: body.lotId,
+          amount: body.amount,
+          operationId: body.operationId,
+        });
+
+        const snapshot = await buildRoomSnapshot(roomId, { prisma });
+        namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
+        ack?.({ ok: true, data: bid });
       } catch (error) {
         ack?.({ ok: false, error: toAckError(error) });
       }
@@ -189,7 +240,33 @@ async function requireCurrentMembership(
   return requireMembership(prisma, state.roomId, state.sessionId);
 }
 
+/**
+ * O anfitrião é o primeiro membro da sala (mesma regra do snapshot: ordem de
+ * entrada). Só ele fecha o lobby e inicia o leilão.
+ */
+async function requireHost(
+  prisma: PrismaClient,
+  roomId: string,
+  memberId: string,
+): Promise<void> {
+  const host = await prisma.member.findFirst({
+    where: { roomId },
+    orderBy: [{ joinedAt: 'asc' }, { id: 'asc' }],
+    select: { id: true },
+  });
+  if (!host || host.id !== memberId) {
+    throw new AppError('FORBIDDEN', 'Apenas o anfitrião pode iniciar o leilão.');
+  }
+}
+
 function toAckError(error: unknown): { code: string; message: string; details?: unknown } {
+  if (error instanceof AuctionError) {
+    return {
+      code: error.code,
+      message: error.message,
+      ...(error.details === undefined ? {} : { details: error.details }),
+    };
+  }
   const appError = toAppError(error);
   return {
     code: appError.code,

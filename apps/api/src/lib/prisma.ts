@@ -40,4 +40,22 @@ export async function closePrisma(): Promise<void> {
   client = null;
 }
 
+/**
+ * Cria um cliente **independente** do singleton do processo.
+ *
+ * Usado pelo runtime do leilão: o ticker consulta o banco em intervalos
+ * curtos e, com um cliente próprio, não disputa conexão (e prepared
+ * statement) com as queries do caminho de requisição.
+ */
+export function createPrismaClient(options: PrismaOptions = {}): PrismaClient {
+  const connectionString = options.connectionString ?? process.env.DATABASE_URL;
+  if (!connectionString) {
+    throw new Error(
+      'DATABASE_URL não configurada: o banco de dados é obrigatório para esta operação.',
+    );
+  }
+  const adapterOptions = options.schema ? { schema: options.schema } : undefined;
+  return new PrismaClient({ adapter: new PrismaPg({ connectionString }, adapterOptions) });
+}
+
 export type { PrismaClient };

@@ -28,6 +28,10 @@ export interface RoomRules {
   minBid: number;
   lotDurationSeconds: number;
   bidExtensionSeconds: number;
+  /** Janela final em que um lance aceito estende o prazo (README RF-12). */
+  bidExtensionWindowSeconds: number;
+  /** Tentativas extras de um lote não vendido (README RF-13). */
+  unsoldLotMaxRetries: number;
   formatId: string;
   tournamentFormat: TournamentFormat;
 }
@@ -70,6 +74,12 @@ export interface AuctionLotView {
   endsAt: string | null;
   highestBid: number | null;
   highestBidderId: string | null;
+  /** Lance mínimo do lote (RF-09). */
+  minBid: number;
+  /** Contagem de extensões aplicadas no prazo (RF-12). */
+  extensionCount: number;
+  /** Tentativas já feitas por um lote não vendido (RF-13). */
+  retryCount: number;
 }
 
 export interface AuctionBidView {

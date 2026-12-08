@@ -2,12 +2,13 @@ import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
 import { loadEnv } from './config.js';
-import { getPrisma } from './lib/prisma.js';
+import { createPrismaClient, getPrisma } from './lib/prisma.js';
 import { AppError, toAppError } from './lib/errors.js';
 import { registerRoomRoutes } from './routes/rooms.js';
 import { registerSessionRoutes } from './routes/session.js';
 import { registerPokemonRoutes } from './routes/pokemon.js';
-import { createGateway } from './realtime/gateway.js';
+import { createGateway, roomChannel, ROOM_NAMESPACE } from './realtime/gateway.js';
+import { createAuctionRuntime } from './auction/runtime.js';
 import { checkFormat, formatMetadata } from '@pokemon-draft/showdown-adapter';
 
 /**
@@ -90,8 +91,25 @@ export async function buildServer(env = loadEnv()) {
   });
 
   // Socket.IO compartilha a mesma HTTP server do Fastify.
-  const gateway = createGateway(app.server, { env });
+  const prisma = getPrisma({ schema: env.DATABASE_SCHEMA });
+  // O runtime do leilão usa um cliente próprio: o ticker consulta o banco em
+  // intervalos curtos e não deve disputar conexão com o caminho de requisição.
+  const auctionPrisma = createPrismaClient({ schema: env.DATABASE_SCHEMA });
+  const auctionRuntime = createAuctionRuntime({ prisma: auctionPrisma });
+  const gateway = createGateway(app.server, { env, prisma, auction: auctionRuntime.engine });
+
+  // O motor do leilão transmite os eventos para a sala; o snapshot autoritativo
+  // acompanha cada mudança relevante.
+  auctionRuntime.setBroadcaster({
+    emit: (roomId, event, payload) => {
+      gateway.io.of(ROOM_NAMESPACE).to(roomChannel(roomId)).emit(event, payload);
+    },
+  });
+  auctionRuntime.start();
+
   app.addHook('onClose', async () => {
+    auctionRuntime.stop();
+    await auctionPrisma.$disconnect();
     await gateway.close();
   });
 
