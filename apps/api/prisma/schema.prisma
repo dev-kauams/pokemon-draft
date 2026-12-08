@@ -126,12 +126,35 @@ model Team {
   member         Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
   formatId       String   @default("gen9nationaldexag")
   showdownVersion String
-  sets           Json     // PokemonSet[] do domínio
+  sets           Json     @default("[]") // PokemonSet[] do domínio (snapshot congelado)
   version        Int      @default(1)
-  state          String   @default("INCOMPLETE") // INCOMPLETE | VALID | INVALID | CONFIRMED | FROZEN
+  state          String   @default("INCOMPLETE") // INCOMPLETE | DRAFTING | VALIDATING | VALID | INVALID | CONFIRMED | FROZEN
+  errors         Json     @default("[]") // última validação da equipe (RF-20)
+  confirmedAt    DateTime? // congelamento da equipe (RF-21)
   createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
 
+  slots TeamSlot[]
+
+  @@unique([roomId, memberId])
   @@index([roomId])
+}
+
+/// Slot da equipe: espécie adquirida e preset escolhido (RF-19).
+/// A equipe é montada a partir dos lotes vendidos; o slot guarda a seleção.
+model TeamSlot {
+  id          String   @id @default(cuid())
+  teamId      String
+  team        Team     @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  pokemonId   String   // espécie/forma adquirida (id do catálogo)
+  baseSpecies String   // espécie-base normalizada (RF-06)
+  presetId    String?  // preset escolhido; null = ainda não escolhido
+  preset      Preset?  @relation(fields: [presetId], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([teamId, pokemonId])
+  @@index([presetId])
 }
 
 model Preset {
@@ -155,6 +178,8 @@ model Preset {
   validatedAt DateTime? // validado pelo TeamValidator; null = nunca validado
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  teamSlots TeamSlot[]
 
   @@index([pokemonId])
 }

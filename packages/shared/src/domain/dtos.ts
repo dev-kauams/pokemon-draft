@@ -91,13 +91,34 @@ export interface AuctionBidView {
   acceptedAt: string;
 }
 
+/** Slot da equipe: espécie adquirida e preset escolhido (RF-19). */
+export interface TeamSlotView {
+  pokemonId: string;
+  baseSpecies: string;
+  presetId: string | null;
+  presetName: string | null;
+}
+
 export interface TeamSnapshotView {
   memberId: string;
   state: TeamState;
-  slots: Array<{ pokemonId: string; baseSpecies: string; presetId: string | null }>;
+  slots: TeamSlotView[];
   validated: boolean;
   errors: string[];
   confirmedAt: string | null;
+  /** Versão da equipe: usada como controle de concorrência na confirmação. */
+  version: number;
+}
+
+/** Elenco do participante: aquisições e presets disponíveis por espécie. */
+export interface RosterView {
+  memberId: string;
+  slots: Array<{
+    pokemonId: string;
+    baseSpecies: string;
+    selectedPresetId: string | null;
+    presets: PresetView[];
+  }>;
 }
 
 export interface TournamentSnapshot {

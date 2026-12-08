@@ -4,11 +4,13 @@ import { CLIENT_EVENTS, SERVER_EVENTS } from '@pokemon-draft/shared';
 import type { AckResult } from '@pokemon-draft/shared';
 import { z } from 'zod';
 import { resolveSession, SESSION_COOKIE_NAME } from '../lib/session.js';
-import { getPrisma } from '../lib/prisma.js';
+import { createPrismaClient, getPrisma } from '../lib/prisma.js';
 import type { PrismaClient } from '../lib/prisma.js';
+import { serialQueueFor } from '../lib/serial.js';
 import { AppError, toAppError } from '../lib/errors.js';
 import { buildRoomSnapshot } from './snapshot.js';
 import { AuctionEngine, AuctionError } from '../auction/engine.js';
+import { TeamService } from '../team/service.js';
 import type { AppEnv } from '../config.js';
 
 /**
@@ -36,15 +38,28 @@ const bidSchema = z.object({
   operationId: z.string().min(1).max(128),
 });
 
+const selectPresetSchema = z.object({
+  pokemonId: z.string().min(1).max(64),
+  presetId: z.string().min(1).max(128),
+});
+
+const confirmTeamSchema = z.object({
+  teamVersion: z.number().int(),
+});
+
 export interface GatewayOptions {
   env: AppEnv;
   prisma?: PrismaClient;
   /** Motor do leilão injetado (permite testes sem ticker). */
   auction?: AuctionEngine;
+  /** Serviço de equipes injetado. */
+  teams?: TeamService;
 }
 
 export interface Gateway {
   io: Server;
+  /** Serviço de equipes (para as rotas HTTP). */
+  teams: TeamService;
   close(): Promise<void>;
 }
 
@@ -72,9 +87,17 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
     maxHttpBufferSize: 64 * 1024,
   });
 
+  // Fila única para o cliente do gateway: o adapter-pg cruza resultados
+  // quando duas queries voam no mesmo cliente Prisma (ver lib/serial.ts).
+  const db = serialQueueFor(prisma);
+
   const namespace = io.of(ROOM_NAMESPACE);
 
   const auction = options.auction ?? new AuctionEngine({ prisma });
+  // O serviço de equipes usa um cliente próprio: as escritas da equipe não
+  // disputam prepared statement com as leituras do gateway.
+  const teamPrisma = options.teams ? null : createPrismaClient({ schema: env.DATABASE_SCHEMA });
+  const teams = options.teams ?? new TeamService({ prisma: teamPrisma! });
 
   namespace.use(async (socket, next) => {
     const token = readSessionCookie(socket);
@@ -83,7 +106,9 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
       return;
     }
     try {
-      const session = await resolveSession(token, { secret: env.SESSION_SECRET, prisma });
+      const session = await db.run(() =>
+        resolveSession(token, { secret: env.SESSION_SECRET, prisma }),
+      );
       if (!session) {
         next(new AppError('UNAUTHORIZED', 'Sessão de convidado inválida ou expirada.'));
         return;
@@ -103,12 +128,15 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
     socket.on(CLIENT_EVENTS.ROOM_JOIN, async (payload: unknown, ack?: (r: AckResult<unknown>) => void) => {
       try {
         const { roomId } = joinSchema.parse(payload ?? {});
-        const member = await requireMembership(prisma, roomId, state.sessionId);
+        const member = await db.run(() => requireMembership(prisma, roomId, state.sessionId));
         state.memberId = member.id;
         state.roomId = roomId;
 
         await socket.join(roomChannel(roomId));
-        const snapshot = await buildRoomSnapshot(roomId, { prisma });
+        // Canal privado do participante: as solicitações de batalha de um
+        // lado nunca chegam ao socket do adversário (RF-30).
+        await socket.join(memberChannel(member.id));
+        const snapshot = await db.run(() => buildRoomSnapshot(roomId, { prisma }));
         namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
         ack?.({ ok: true, data: snapshot });
       } catch (error) {
@@ -120,16 +148,18 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
     socket.on(CLIENT_EVENTS.ROOM_READY, async (payload: unknown, ack?: (r: AckResult<unknown>) => void) => {
       try {
         const { ready } = readySchema.parse(payload ?? {});
-        const member = await requireCurrentMembership(prisma, state);
-        await prisma.member.update({ where: { id: member.id }, data: { ready } });
-
-        const updated = await prisma.member.findUniqueOrThrow({ where: { id: member.id } });
+        const { updated } = await db.run(async () => {
+          const member = await requireCurrentMembership(prisma, state);
+          await prisma.member.update({ where: { id: member.id }, data: { ready } });
+          const updated = await prisma.member.findUniqueOrThrow({ where: { id: member.id } });
+          return { updated };
+        });
         namespace.to(roomChannel(state.roomId!)).emit(SERVER_EVENTS.ROOM_MEMBER_UPDATED, {
           memberId: updated.id,
           isReady: updated.ready,
         } satisfies MemberUpdatedPayload);
 
-        const snapshot = await buildRoomSnapshot(state.roomId!, { prisma });
+        const snapshot = await db.run(() => buildRoomSnapshot(state.roomId!, { prisma }));
         namespace.to(roomChannel(state.roomId!)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
         ack?.({ ok: true, data: { ready: updated.ready } });
       } catch (error) {
@@ -139,14 +169,14 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
 
     socket.on(CLIENT_EVENTS.AUCTION_START, async (payload: unknown, ack?: (r: AckResult<unknown>) => void) => {
       try {
-        const member = await requireCurrentMembership(prisma, state);
+        const member = await db.run(() => requireCurrentMembership(prisma, state));
         const roomId = state.roomId!;
-        await requireHost(prisma, roomId, member.id);
+        await db.run(() => requireHost(prisma, roomId, member.id));
 
         const rules = await auction.loadRules(roomId);
         const result = await auction.startAuction(roomId, rules);
 
-        const snapshot = await buildRoomSnapshot(roomId, { prisma });
+        const snapshot = await db.run(() => buildRoomSnapshot(roomId, { prisma }));
         namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
         ack?.({ ok: true, data: { lotId: result.lotId } });
       } catch (error) {
@@ -158,7 +188,7 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
     socket.on(CLIENT_EVENTS.AUCTION_BID, async (payload: unknown, ack?: (r: AckResult<unknown>) => void) => {
       try {
         const body = bidSchema.parse(payload ?? {});
-        const member = await requireCurrentMembership(prisma, state);
+        const member = await db.run(() => requireCurrentMembership(prisma, state));
         const roomId = state.roomId!;
 
         const bid = await auction.placeBid({
@@ -169,9 +199,52 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
           operationId: body.operationId,
         });
 
-        const snapshot = await buildRoomSnapshot(roomId, { prisma });
+        const snapshot = await db.run(() => buildRoomSnapshot(roomId, { prisma }));
         namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
         ack?.({ ok: true, data: bid });
+      } catch (error) {
+        ack?.({ ok: false, error: toAckError(error) });
+      }
+    });
+
+    socket.on(CLIENT_EVENTS.TEAM_SELECT_PRESET, async (payload: unknown, ack?: (r: AckResult<unknown>) => void) => {
+      try {
+        const body = selectPresetSchema.parse(payload ?? {});
+        const member = await db.run(() => requireCurrentMembership(prisma, state));
+        const roomId = state.roomId!;
+
+        const result = await teams.selectPreset({
+          roomId,
+          memberId: member.id,
+          pokemonId: body.pokemonId,
+          presetId: body.presetId,
+        });
+
+        namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.TEAM_UPDATED, result);
+        const snapshot = await db.run(() => buildRoomSnapshot(roomId, { prisma }));
+        namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
+        ack?.({ ok: true, data: result });
+      } catch (error) {
+        ack?.({ ok: false, error: toAckError(error) });
+      }
+    });
+
+    socket.on(CLIENT_EVENTS.TEAM_CONFIRM, async (payload: unknown, ack?: (r: AckResult<unknown>) => void) => {
+      try {
+        const body = confirmTeamSchema.parse(payload ?? {});
+        const member = await db.run(() => requireCurrentMembership(prisma, state));
+        const roomId = state.roomId!;
+
+        const confirmed = await teams.confirmTeam({
+          roomId,
+          memberId: member.id,
+          teamVersion: body.teamVersion,
+        });
+
+        namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.TEAM_CONFIRMED, confirmed);
+        const snapshot = await db.run(() => buildRoomSnapshot(roomId, { prisma }));
+        namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
+        ack?.({ ok: true, data: confirmed });
       } catch (error) {
         ack?.({ ok: false, error: toAckError(error) });
       }
@@ -189,14 +262,22 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
 
   return {
     io,
+    teams,
     close: async () => {
       await io.close();
+      // Cliente exclusivo do serviço de equipes (criado aqui).
+      await teamPrisma?.$disconnect();
     },
   };
 }
 
 export function roomChannel(roomId: string): string {
   return `room:${roomId}`;
+}
+
+/** Canal privado do participante: dados de batalha de um lado (RF-30). */
+export function memberChannel(memberId: string): string {
+  return `member:${memberId}`;
 }
 
 function allowedOrigins(env: AppEnv): string[] {

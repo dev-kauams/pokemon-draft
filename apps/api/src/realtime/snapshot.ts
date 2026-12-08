@@ -115,14 +115,25 @@ export async function buildRoomSnapshot(
     recentBids,
   };
 
-  const teams = await prisma.team.findMany({ where: { roomId } });
-  const teamViews: TeamSnapshotView[] = teams.map((team) => ({
+  const teamRows = await prisma.team.findMany({
+    where: { roomId },
+    include: { slots: { include: { preset: true } } },
+  });
+  const teamViews: TeamSnapshotView[] = teamRows.map((team) => ({
     memberId: team.memberId,
     state: team.state as TeamState,
-    slots: [],
+    slots: team.slots.map((slot) => ({
+      pokemonId: slot.pokemonId,
+      baseSpecies: slot.baseSpecies,
+      presetId: slot.presetId,
+      presetName: slot.preset?.name ?? null,
+    })),
     validated: team.state === 'VALID' || team.state === 'CONFIRMED' || team.state === 'FROZEN',
-    errors: [],
-    confirmedAt: null,
+    errors: Array.isArray(team.errors)
+      ? team.errors.filter((entry): entry is string => typeof entry === 'string')
+      : [],
+    confirmedAt: team.confirmedAt ? team.confirmedAt.toISOString() : null,
+    version: team.version,
   }));
 
   return {
