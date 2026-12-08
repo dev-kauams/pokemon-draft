@@ -97,25 +97,55 @@
 
 ## Fase 4 — Presets e Team Builder
 
-- [ ] Seleção de preset por slot adquirido.
-- [ ] Validação da equipe (6 Pokémon, pertencimento, sem espécie-base duplicada).
-      `validateTeam()` já aplica a regra de 6 e o `TeamValidator`; falta a camada de
-      domínio (pertencimento e espécie-base duplicada) e o snapshot imutável.
-- [ ] Snapshot imutável de equipe com versão de formato/preset/Showdown.
+- [x] Seleção de preset por slot adquirido.
+      O slot nasce da **aquisição** (lote `SOLD` com `winnerId`): `TeamService`
+      semeia `TeamSlot` a partir dos lotes vendidos e só aceita preset de
+      espécie **adquirida** e **validada** (`checkPresetSelection` no domínio).
+      A escolha é livre e trocável antes da confirmação
+      (`team:select-preset` no Socket.IO; `GET /api/rooms/:roomId/roster` devolve
+      o elenco com os presets disponíveis por espécie).
+- [x] Validação da equipe (6 Pokémon, pertencimento, sem espécie-base duplicada).
+      Duas camadas: regras puras de domínio (`validateTeamComposition` em
+      `packages/domain/src/team/team.ts` — exatamente 6, pertencimento, preset
+      escolhido, espécie-base única) e o `TeamValidator` do formato
+      (`validateTeam` no adaptador), que é a autoridade final de legalidade.
+- [x] Snapshot imutável de equipe com versão de formato/preset/Showdown.
+      A confirmação (`team:confirm` / `POST /api/rooms/:roomId/teams/confirm`)
+      revalida, congela os seis sets em `Team.sets` e grava `formatId`,
+      `showdownVersion` e a versão de cada preset usado. Depois de `CONFIRMED`
+      a equipe é imutável (nova seleção → `CONFLICT`). Concorrência protegida
+      por `teamVersion` (versão desatualizada → `CONFLICT`).
 
 ## Fase 5 — Batalha Showdown
 
 - [x] `BattleSession` executando batalha real com eventos normalizados.
 - [x] Separação rigorosa entre dados públicos e privados por lado (verificado na prova).
 - [x] Fluxo de decisões validado (`isChoiceAllowed`, idempotência por `operationId`).
-- [ ] Integração do `BattleSession` com o backend e persistência do resultado/log bruto.
+- [x] Integração do `BattleSession` com o backend e persistência do resultado/log bruto.
+      `BattleService` (`apps/api/src/battle/service.ts`) inicia o confronto com as
+      equipes **congeladas** (`POST /api/rooms/:roomId/matches`), revalida os sets no
+      `TeamValidator` e roda a batalha em segundo plano. As decisões chegam pelo
+      Socket.IO (`battle:choose`), validadas contra a solicitação vigente
+      (`isChoiceAllowed`), e a solicitação privada vai só para o lado
+      (`battle:private-request`). O resultado é gravado **uma única vez**
+      (compare-and-swap em `Match.state`) com o log bruto em `Match.resultJson`.
 
 ## Fase 6 — Campeonatos
 
 - [x] Gerador de eliminação direta com byes no `domain`.
 - [x] Pontos corridos e desempate por mini-campeonato do grupo empatado.
-- [ ] Persistência do torneio, geração da chave a partir do estado do banco e
+- [x] Persistência do torneio, geração da chave a partir do estado do banco e
       atualização idempotente da classificação.
+      `TournamentService` (`apps/api/src/tournament/service.ts`) escolhe o formato
+      antes do início (`POST /api/rooms/:roomId/tournament`) e o **trava** quando a
+      primeira partida começa. O início (`POST /api/rooms/:roomId/tournament/start`)
+      gera a chave — eliminação direta com bye ou pontos corridos pelo método do
+      círculo — a partir dos membros da sala com **equipe confirmada**, e persiste
+      chave, participantes e classificação junto com as partidas da primeira
+      rodada. O resultado só conta uma vez: `Match.resultAppliedAt` faz o
+      compare-and-swap no banco e a regra de domínio barra a repetição. A
+      classificação é atualizada quando a batalha termina (`onMatchCompleted`), e o
+      campeão só existe quando todas as partidas do torneio acabaram.
 
 ## Fase 7 — QA e estabilização
 

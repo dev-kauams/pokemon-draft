@@ -3,8 +3,9 @@
 > Estado: Fase 0 (auditoria + contratos), Fase 1 (persistência, sessão, salas,
 > rate limit e gateway Socket.IO), Fase 2 (catálogo do Dex, presets validados e
 > relatório de cobertura), Fase 3 (leilão funcional: fila persistida, lances
-> idempotentes, cronômetro autoritativo e liquidação transacional) e prova
-> técnica do simulador.
+> idempotentes, cronômetro autoritativo e liquidação transacional), Fase 4
+> (Team Builder: seleção de preset por slot adquirido, validação da equipe em
+> duas camadas e snapshot imutável) e prova técnica do simulador.
 > Este documento reflete a implementação real do repositório.
 
 ## 1. Estado real do repositório
@@ -365,7 +366,199 @@ reserva de espécie-base vem de `Lot.baseSpecies` — não há tabela extra.
   catálogo são sequenciais e o runtime do leilão usa um **cliente Prisma
   próprio**, separado do caminho de requisição.
 
-## 13. Divergências e limitações conhecidas
+## 13. Team Builder (Fase 4)
+
+### 13.1 Regras de domínio
+
+`packages/domain/src/team/team.ts` contém as regras puras (sem I/O, sem
+simulador):
+
+| Regra | Implementação |
+|---|---|
+| Exatamente 6 (RF-20) | `validateTeamComposition` — `TEAM_SIZE` do `shared`, sobre o tamanho gravado em `Room.rules.teamSize` |
+| Pertencimento (RF-19) | Todo slot precisa estar em `acquiredPokemonIds` (derivado dos lotes `SOLD` do membro) |
+| Preset escolhido (RF-19) | Slot sem preset → `MISSING_PRESET` |
+| Espécie-base única (RF-06) | `seenBaseSpecies` no próprio draft → `DUPLICATE_BASE_SPECIES` |
+| Seleção de preset (RF-19) | `checkPresetSelection` — espécie adquirida, preset existente, da mesma espécie e validado |
+
+Os erros são tipados (`TEAM_SIZE_MISMATCH`, `SLOT_NOT_ACQUIRED`,
+`MISSING_PRESET`, `DUPLICATE_BASE_SPECIES`, `POKEMON_NOT_ACQUIRED`,
+`PRESET_NOT_FOUND`, `PRESET_WRONG_SPECIES`, `PRESET_NOT_VALID`).
+
+### 13.2 Serviço de equipes
+
+`apps/api/src/team/service.ts` (`TeamService`) é a autoridade do Team Builder:
+
+- **Elenco**: `getRoster` devolve as aquisições (lotes `SOLD` com `winnerId`)
+  e, por espécie, os presets disponíveis e o preset já escolhido.
+- **Slots**: `ensureTeam` semeia `TeamSlot` a partir das aquisições
+  (`skipDuplicates`), preservando a escolha anterior.
+- **Seleção**: `selectPreset` recusa preset de espécie não adquirida, de outra
+  espécie ou não validado; a escolha volta o estado para `DRAFTING`, limpa os
+  erros e incrementa `version`.
+- **Validação**: `validate` roda primeiro as regras puras e depois o
+  `TeamValidator` do formato (`validateTeam` no adaptador Showdown); o estado
+  fica `VALID` ou `INVALID` com a lista de erros.
+- **Confirmação**: `confirmTeam` revalida e **congela** o snapshot — seis sets
+  em `Team.sets`, `formatId`, `showdownVersion` e a versão de cada preset
+  (`presetVersions`). Estado `CONFIRMED` e `confirmedAt` gravado; depois disso a
+  equipe é imutável.
+
+Concorrência: `teamVersion` é a versão otimista da equipe. O cliente confirma
+com a versão que leu; versão desatualizada → `CONFLICT` ("a equipe mudou desde
+a última leitura").
+
+### 13.3 Eventos e rotas
+
+| Evento / rota | Direção | Conteúdo |
+|---|---|---|
+| `team:select-preset` | cliente → servidor | `{ pokemonId, presetId }`; responde a equipe atualizada |
+| `team:confirm` | cliente → servidor | `{ teamVersion }`; responde o snapshot congelado |
+| `team:updated` | servidor → sala | Resultado da seleção de preset |
+| `team:confirmed` | servidor → sala | Snapshot congelado da equipe |
+| `GET /api/rooms/:roomId/roster` | HTTP | Elenco do membro com os presets por espécie |
+| `POST /api/rooms/:roomId/teams/confirm` | HTTP | Confirmação pela via HTTP (o Socket.IO é o caminho preferencial) |
+
+O snapshot autoritativo da sala (`room:snapshot`) passou a incluir `teams`.
+
+### 13.4 Persistência (Fase 4)
+
+Migration `20261207010000_team`:
+
+- `Team`: `formatId`, `showdownVersion`, `sets` (snapshot JSON), `version`,
+  `state`, `errors`, `confirmedAt`; único por `(roomId, memberId)`.
+- `TeamSlot`: `pokemonId`, `baseSpecies`, `presetId` (FK `Preset` com
+  `onDelete: SetNull`), único por `(teamId, pokemonId)`.
+
+### 13.5 Concorrência e o adapter-pg
+
+O `@prisma/adapter-pg` reusa a prepared statement sem nome na mesma conexão:
+queries concorrentes no **mesmo** cliente Prisma cruzam parâmetros e resultados
+(o sintoma é `Missing data field (Value): '<campo>'; data: {<linha de outra
+tabela>}`). A defesa é estrutural e vale para todo o repositório:
+
+- **um cliente Prisma por ator** — runtime do leilão (`auctionPrisma`), gateway
+  (`gatewayPrisma`), serviço de equipes (`teamPrisma`) e o cliente singleton das
+  rotas HTTP;
+- **uma fila por cliente** (`apps/api/src/lib/serial.ts`) — `serialQueueFor(cliente)`
+  devolve a mesma fila para o mesmo cliente (o singleton é compartilhado por
+  vários módulos de rota), garantindo que apenas uma query por vez está em voo.
+
+## 14. Batalha no backend (Fase 5)
+
+### 14.1 Fluxo
+
+`apps/api/src/battle/service.ts` (`BattleService`) é a autoridade do confronto:
+
+1. `POST /api/rooms/:roomId/matches` (`apps/api/src/routes/battles.ts`) lê a
+   sala e as **equipes congeladas** (`Team.sets`) dos dois lados.
+2. `checkMatchReadiness` (domínio) recusa equipes não confirmadas, de outro
+   membro, de tamanho errado, de outro formato ou sem sets
+   (`TEAM_NOT_FROZEN`, `TEAM_WRONG_MEMBER`, `TEAM_SIZE_MISMATCH`,
+   `TEAM_FORMAT_MISMATCH`, `SETS_MISSING`).
+3. Os sets voltam ao `TeamValidator` do adaptador (`validateTeam`): o
+   simulador é a autoridade, o backend não implementa regra de batalha.
+4. A batalha roda em segundo plano (`BattleSession`), o endpoint devolve o
+   `matchId` e o estado `IN_PROGRESS`.
+
+Um confronto vivo (`READY`/`IN_PROGRESS`) para o mesmo par é reaproveitado;
+depois de concluído, um novo `POST` cria outro confronto.
+
+### 14.2 Decisões
+
+| Evento / rota | Direção | Conteúdo |
+|---|---|---|
+| `battle:choose` | cliente → servidor | `{ battleId, choice, operationId }` |
+| `battle:choice-accepted` | servidor → **lado** | Confirmação da decisão aceita |
+| `battle:private-request` | servidor → **lado** | Solicitação privada do simulador (`|request|`) |
+| `battle:public-update` | servidor → sala | Linha pública do log (`\|split\|` já resolvido) |
+| `battle:ended` | servidor → sala | `{ matchId, winnerId, isDraw, reason, turns }` |
+| `GET /api/battles/:battleId` | HTTP | Snapshot público do confronto |
+
+A solicitação privada vai **apenas** para o socket do participante do lado
+(RF-30); o canal público da sala nunca recebe `|request|`.
+
+A validação da decisão (`isChoiceAllowed`, no adaptador) reproduz as regras do
+simulador, lidas do `sim/` instalado:
+
+- `switch N` escolhe a posição `N-1` do roster (`side.pokemon`), e o alvo não
+  pode estar em campo (`active`) nem desmaiado (`0 fnt`). `forceSwitch` é
+  paralelo aos **slots ativos** (`side.active`), não ao roster — indexar o
+  roster por ele rejeita trocas legítimas.
+- `move N` é 1-based dentro de `active[0].moves` e ignora movimentos
+  desabilitados.
+- Uma solicitação `wait` (lado sem Pokémon) não espera resposta: o
+  `requestState` do lado é vazio e o simulador rejeita qualquer comando
+  ("It's not your turn"), então o `BattleSession` não pergunta nada ao cliente.
+- `operationId` repetido → `DUPLICATE_OPERATION`; escolha fora da solicitação →
+  `INVALID_CHOICE`; sem solicitação pendente → `NO_PENDING_REQUEST`.
+
+Sem resposta do cliente, a decisão expira em 60 s e o backend envia `default`
+(o `autoChoose` do simulador escolhe).
+
+### 14.3 Persistência (Fase 5)
+
+O resultado é gravado **uma única vez**: `Match.resultJson` recebe
+`{ winner, winnerId, isDraw, reason, turns, formatId, log, finishedAt }` — o
+log bruto do simulador fica em `log` (RF-31). A gravação é compare-and-swap
+(`updateMany` com o `state` lido), então um resultado repetido não duplica a
+conclusão. O estado do confronto avança `IN_PROGRESS → COMPLETED` (ou
+`INTERRUPTED` quando a sessão quebra).
+
+## 15. Torneio persistido (Fase 6)
+
+### 15.1 Formato e início
+
+O formato (`ELIMINATION` ou `ROUND_ROBIN`) é escolhido antes do início e
+**trava** quando a primeira partida começa (`TOURNAMENT_FORMAT_LOCKED`). O
+início exige ao menos dois participantes e que todos tenham a equipe
+**confirmada** ou **congelada** — a regra é do `domain`
+(`checkTournamentStart`), não da camada HTTP.
+
+A chave é gerada a partir do **estado do banco**: os membros da sala com
+equipe confirmada, na ordem de entrada. A eliminação direta usa o gerador
+com byes (`generateEliminationBracket`); os pontos corridos usam o método do
+círculo (`buildRoundRobinSchedule`), em que cada confronto ocorre uma única
+vez e um participante ímpar recebe bye interno.
+
+A chave, a lista de participantes e a classificação inicial são persistidas
+em `Tournament.bracket`, `Tournament.participants` e `Tournament.standings`; as
+partidas da primeira rodada nascem como linhas `Match` com `bracketMatchId`
+(`R1M1`, `RR1M1`) e `round`.
+
+### 15.2 Resultado e classificação
+
+Nada avança antes do resultado final confirmado pelo simulador. O
+`BattleService` chama `TournamentService.applyResult` depois de persistir o
+resultado da batalha (`onMatchCompleted`).
+
+A aplicação é idempotente em duas barreiras:
+
+1. **Banco**: `Match.resultAppliedAt` com compare-and-swap
+   (`updateMany` filtrando `resultAppliedAt: null` e `state: 'COMPLETED'`).
+2. **Domínio**: `applyTournamentResult` recusa `MATCH_RESULT_ALREADY_APPLIED`.
+
+Com o resultado aplicado, a rodada seguinte é criada (vencedores da chave
+eliminatória ou o próximo cronograma de pontos corridos) e o campeão é
+resolvido: o vencedor da final na eliminação direta, o primeiro da tabela
+empate resolvido nos pontos corridos. O torneio só passa a `COMPLETED`
+quando **todas** as partidas acabaram.
+
+### 15.3 Rotas e eventos
+
+| Interface | Efeito |
+|---|---|
+| `POST /api/rooms/:roomId/tournament` | escolhe o formato (antes do início) |
+| `POST /api/rooms/:roomId/tournament/start` | gera e persiste a chave |
+| `GET /api/rooms/:roomId/tournament` | estado, chave e classificação |
+| `tournament:configure` (Socket.IO) | escolhe o formato |
+| `tournament:start` (Socket.IO) | inicia o torneio |
+| `tournament:updated` (servidor) | publica o novo estado do torneio |
+
+O snapshot da sala inclui o torneio (formato, estado, campeão, chave por
+rodada com estado e vencedor, e a classificação ordenada).
+
+## 16. Divergências e limitações conhecidas
 
 - **Requisito de Node**: o README cita `>=22.18.0` a partir do repositório upstream do
   Showdown; o pacote npm `pokemon-showdown@0.11.11` declara `engines.node >=16.0.0`.
@@ -390,8 +583,9 @@ reserva de espécie-base vem de `Lot.baseSpecies` — não há tabela extra.
   `20261202000000_session` faz o backfill dos membros legados com sessões já
   expiradas e sem token conhecido — não podem ser reutilizadas.
 - **Gateway Socket.IO incompleto**: existem `room:join`, `room:ready`,
-  `auction:start` e `auction:bid`. Falta a remoção de participante do lobby, a
-  reconexão e o resto do protocolo de eventos.
+  `auction:start`, `auction:bid`, `team:select-preset`, `team:confirm`,
+  `battle:choose`, `tournament:configure` e `tournament:start`. Falta a remoção
+  de participante do lobby, a reconexão e o resto do protocolo de eventos.
 - **Catálogo é só leitura**: a importação é um comando administrativo
   (`catalog:import`); não há rota HTTP para importar nem trigger automático.
   A elegibilidade e os presets foram calculados com a versão 0.11.11 do
@@ -399,20 +593,33 @@ reserva de espécie-base vem de `Lot.baseSpecies` — não há tabela extra.
 - **Presets automáticos são genéricos**: spread neutro de EVs e movimentos por
   poder de base. Não são "melhores" nem otimizados (RF-18); presets manuais
   alternativos (atacante físico, defensivo, suporte) ainda não existem.
-- **Fases 4+**: frontend, Team Builder, batalhas no backend e torneio
-  persistido ainda não existem. Detalhamento em `docs/DEVELOPMENT_PLAN.md`.
+- **Fase 7 pendente**: frontend e E2E ainda não existem.
+  Detalhamento em `docs/DEVELOPMENT_PLAN.md`.
+- **Batalha só em singles**: o backend valida `move N` contra `active[0]` e a
+  troca forçada contra o roster inteiro; as tabelas de dupla não estão
+  implementadas. O formato `gen9nationaldexag` usado nos testes é de singles
+  (`gameType: singles`).
+- **Decisão expirada**: sem resposta do cliente em 60 s, o backend envia
+  `default` e o simulador escolhe sozinho. Não há aviso ao cliente de que a
+  escolha foi automática.
+- **Concorrência no adapter-pg**: o `@prisma/adapter-pg` reusa a prepared
+  statement sem nome na mesma conexão e mistura resultados quando duas queries
+  voam no mesmo cliente Prisma. O repositório se protege com um cliente por
+  ator e uma fila por cliente (`apps/api/src/lib/serial.ts`), mas a fila serializa
+  as queries do mesmo cliente — no gateway isso significa que um snapshot grande
+  atrasa os eventos da mesma sala.
 
-## 14. Estado verificado (2026-12-07)
+## 17. Estado verificado (2026-12-08)
 
 | Verificação | Resultado |
 |---|---|
 | `pnpm -r build` | 4 projetos, sucesso |
 | `pnpm -r typecheck` | 4 projetos, sucesso |
-| `pnpm -r test` | `shared` 0 testes (sem arquivos), `domain` 32/32, `showdown-adapter` 34/34, `api` 3/3 sem banco — 69 testes |
-| `vitest run` (api, com `DATABASE_URL` real) | `api` 35/35 — inclui 32 testes de integração contra PostgreSQL real, em paralelo e em série |
-| `pnpm proof:battle` | formato `gen9nationaldexag` confirmado, 2 equipes válidas, batalha concluída (`vencedor=p2`), 200 linhas públicas e 17/21 eventos privados por lado |
-| `prisma migrate deploy` | migrations `20261201000000_init`, `20261202000000_session`, `20261203000000_catalog_presets` e `20261207000000_auction` aplicadas em PostgreSQL real |
+| `pnpm -r test` | `shared` 0 testes (sem arquivos), `domain` 63/63, `showdown-adapter` 36/36 — 99 testes |
+| `vitest run` (api, com `DATABASE_URL` real) | `api` 49/49 — 10 arquivos, incluindo 46 testes de integração contra PostgreSQL real (a batalha e o torneio são alguns deles) |
+| `prisma migrate deploy` | migrations `20261201000000_init`, `20261202000000_session`, `20261203000000_catalog_presets`, `20261207000000_auction`, `20261207010000_team` e `20261208010000_tournament` aplicadas em PostgreSQL real |
 | `pnpm --filter @pokemon-draft/api run catalog:import` | 1517 catalogadas, 1196 elegíveis, 1196 com preset validado, 0 pendências |
+| `pnpm proof:battle` | formato `gen9nationaldexag` confirmado, 2 equipes válidas, batalha concluída (`vencedor=p2`), 200 linhas públicas e 17/21 eventos privados por lado |
 
-**Total com banco:** 32 (domínio) + 34 (adaptador) + 35 (api) = 101 testes, todos
+**Total com banco:** 63 (domínio) + 36 (adaptador) + 49 (api) = 148 testes, todos
 passando.
