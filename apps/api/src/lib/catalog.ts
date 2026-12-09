@@ -1,10 +1,12 @@
 import type { PrismaClient } from './prisma.js';
 import { Prisma } from '../generated/prisma/client.js';
+import { AppError } from './errors.js';
 import {
   buildAutomaticPreset,
   listSpecies,
   showdownVersion,
   speciesEligibility,
+  validatePresetSet,
 } from '@pokemon-draft/showdown-adapter';
 import type {
   CatalogCoverage,
@@ -246,6 +248,93 @@ export async function getCatalogEntry(
     ...toCatalogView(row, presets.some((preset) => preset.validatedAt !== null)),
     presets: presets.map(toPresetView),
   };
+}
+
+export interface CreateManualPresetInput {
+  pokemonId: string;
+  formatId: string;
+  name?: string;
+  set: {
+    species?: string;
+    item?: string;
+    ability?: string;
+    moves: string[];
+    nature?: string;
+    evs?: Record<string, number>;
+    ivs?: Record<string, number>;
+    level?: number;
+    teraType?: string;
+  };
+}
+
+/**
+ * Preset manual alternativo (RF-18): criado pelo usuário, validado pelo
+ * `TeamValidator` como set único e versionado por espécie/formato.
+ * Só entra no roster se validado (`validatedAt` preenchido).
+ */
+export async function createManualPreset(
+  prisma: PrismaClient,
+  input: CreateManualPresetInput,
+): Promise<PresetView> {
+  const entry = await prisma.pokemonCatalog.findUnique({ where: { id: input.pokemonId } });
+  if (!entry) {
+    throw new AppError('NOT_FOUND', 'Espécie não encontrada no catálogo.', 404);
+  }
+
+  // Defaults do preset automático: o TeamValidator recusa set sem habilidade
+  // e com exatamente 0 EVs. Sem valor informado, vale a primeira habilidade
+  // do Dex e o spread neutro 85/85/85/85/85/85.
+  const catalogAbilities = Array.isArray(entry.abilities)
+    ? entry.abilities.filter((a): a is string => typeof a === 'string')
+    : [];
+  const defaultAbility = input.set.ability?.trim() ? input.set.ability : catalogAbilities[0];
+  const set = {
+    species: input.set.species?.trim() ? input.set.species : entry.name,
+    ...(input.set.item !== undefined ? { item: input.set.item } : {}),
+    ...(defaultAbility !== undefined ? { ability: defaultAbility } : {}),
+    moves: input.set.moves,
+    ...(input.set.nature !== undefined ? { nature: input.set.nature } : {}),
+    evs: input.set.evs ?? { hp: 85, atk: 85, def: 85, spa: 85, spd: 85, spe: 85 },
+    ...(input.set.ivs !== undefined ? { ivs: input.set.ivs } : {}),
+    ...(input.set.level !== undefined ? { level: input.set.level } : {}),
+    ...(input.set.teraType !== undefined ? { teraType: input.set.teraType } : {}),
+  };
+
+  // `validateTeam` exige exatamente 6 sets (regra de equipe); preset é set único.
+  const validation = validatePresetSet(set, input.formatId);
+  if (!validation.valid) {
+    throw new AppError('INVALID_REQUEST', 'O preset não é válido para o formato.', 400, {
+      issues: validation.issues,
+    });
+  }
+
+  const existing = await prisma.preset.count({
+    where: { pokemonId: input.pokemonId, formatId: input.formatId },
+  });
+  const version = String(existing + 1);
+
+  const row = await prisma.preset.create({
+    data: {
+      name: input.name?.trim() ? input.name : `${entry.name} (manual v${version})`,
+      formatId: input.formatId,
+      version,
+      species: asJson(set),
+      pokemonId: input.pokemonId,
+      item: set.item ?? '',
+      ability: set.ability ?? '',
+      moves: asJson(set.moves),
+      nature: set.nature ?? '',
+      evs: asJson(set.evs ?? {}),
+      ivs: asJson(set.ivs ?? {}),
+      level: set.level ?? 100,
+      ...(set.teraType !== undefined ? { teraType: set.teraType } : {}),
+      isAutomatic: false,
+      source: 'manual',
+      validatedAt: new Date(),
+    },
+  });
+
+  return toPresetView(row);
 }
 
 /** Relatório de cobertura do catálogo (RF-05). */

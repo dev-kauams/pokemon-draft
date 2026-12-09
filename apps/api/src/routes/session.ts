@@ -29,14 +29,16 @@ export interface SessionRouteOptions {
 export function sessionCookieOptions(env: AppEnv): {
   httpOnly: boolean;
   secure: boolean;
-  sameSite: 'lax';
+  sameSite: 'lax' | 'none' | 'strict';
   path: string;
   maxAge: number;
 } {
+  const sameSite = env.SESSION_COOKIE_SAME_SITE ?? 'lax';
   return {
     httpOnly: true,
-    secure: env.NODE_ENV === 'production',
-    sameSite: 'lax',
+    // SameSite=None sem Secure é rejeitado pelo navegador: força Secure.
+    secure: env.NODE_ENV === 'production' || sameSite === 'none',
+    sameSite,
     path: '/',
     maxAge: Math.floor(SESSION_TTL_MS / 1000),
   };

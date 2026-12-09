@@ -16,6 +16,10 @@ const envSchema = z.object({
   DATABASE_SCHEMA: z.string().min(1).default('public'),
   SESSION_SECRET: z.string().min(16, 'SESSION_SECRET precisa de ao menos 16 caracteres'),
   INVITE_CODE_SECRET: z.string().min(16, 'INVITE_CODE_SECRET precisa de ao menos 16 caracteres'),
+  // 'lax' no mesmo site (padrão); 'none' só com domínios distintos (exige Secure).
+  SESSION_COOKIE_SAME_SITE: z.enum(['lax', 'none', 'strict']).optional(),
+  /** Diretório do `apps/web/dist` servido pela API em produção (opcional). */
+  WEB_DIST_PATH: z.string().min(1).optional(),
 });
 
 export type AppEnv = z.infer<typeof envSchema>;
