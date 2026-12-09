@@ -34,6 +34,10 @@ const readySchema = z.object({
   ready: z.boolean(),
 });
 
+const removeMemberSchema = z.object({
+  memberId: z.string().min(1),
+});
+
 const bidSchema = z.object({
   lotId: z.string().min(1),
   amount: z.number().int(),
@@ -165,6 +169,43 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
       },
     });
 
+  /**
+   * Snapshot com presença real: membros com socket conectado no canal da
+   * sala. Évita o `isConnected` sempre falso que obrigava o cliente a
+   * rastrear presença por conta própria.
+   */
+  async function snapshotFor(roomId: string) {
+    const sockets = await namespace.in(roomChannel(roomId)).fetchSockets();
+    const connectedMemberIds = new Set<string>();
+    for (const socket of sockets) {
+      const memberId = (socket.data as SocketState).memberId;
+      if (memberId) connectedMemberIds.add(memberId);
+    }
+    return db.run(() => buildRoomSnapshot(roomId, { prisma, connectedMemberIds }));
+  }
+
+  // Snapshot periódico: reconstrói a verdade para salas com gente conectada
+  // (cobre divergências de eventos perdidos sem depender só do próximo ack).
+  const snapshotTimer = setInterval(async () => {
+    try {
+      const rooms = await db.run(() =>
+        prisma.room.findMany({
+          where: { state: { in: ['LOBBY', 'AUCTION', 'TEAM_BUILD', 'TOURNAMENT', 'PAUSED'] } },
+          select: { id: true },
+        }),
+      );
+      for (const room of rooms) {
+        const sockets = await namespace.in(roomChannel(room.id)).fetchSockets();
+        if (sockets.length === 0) continue;
+        const snapshot = await snapshotFor(room.id);
+        if (snapshot) namespace.to(roomChannel(room.id)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
+      }
+    } catch {
+      // O próximo ciclo tenta de novo; snapshot periódico não derruba o servidor.
+    }
+  }, 30_000);
+  snapshotTimer.unref?.();
+
   namespace.use(async (socket, next) => {
     const token = readSessionCookie(socket);
     if (!token) {
@@ -202,7 +243,7 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
         // Canal privado do participante: as solicitações de batalha de um
         // lado nunca chegam ao socket do adversário (RF-30).
         await socket.join(memberChannel(member.id));
-        const snapshot = await db.run(() => buildRoomSnapshot(roomId, { prisma }));
+        const snapshot = await snapshotFor(roomId);
         namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
         ack?.({ ok: true, data: snapshot });
       } catch (error) {
@@ -225,9 +266,64 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
           isReady: updated.ready,
         } satisfies MemberUpdatedPayload);
 
-        const snapshot = await db.run(() => buildRoomSnapshot(state.roomId!, { prisma }));
+        const snapshot = await snapshotFor(state.roomId!);
         namespace.to(roomChannel(state.roomId!)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
         ack?.({ ok: true, data: { ready: updated.ready } });
+      } catch (error) {
+        ack?.({ ok: false, error: toAckError(error) });
+      }
+    });
+
+    socket.on(CLIENT_EVENTS.ROOM_REMOVE_MEMBER, async (payload: unknown, ack?: (r: AckResult<unknown>) => void) => {
+      try {
+        const { memberId: targetId } = removeMemberSchema.parse(payload ?? {});
+        const member = await db.run(() => requireCurrentMembership(prisma, state));
+        const roomId = state.roomId!;
+        await db.run(() => requireHost(prisma, roomId, member.id));
+        if (targetId === member.id) {
+          throw new AppError('INVALID_REQUEST', 'O anfitrião não pode remover a si mesmo.');
+        }
+        await db.run(async () => {
+          const room = await prisma.room.findUniqueOrThrow({ where: { id: roomId } });
+          if (room.state !== 'LOBBY') {
+            throw new AppError('CONFLICT', 'Só é possível remover participantes no lobby.');
+          }
+          const target = await prisma.member.findFirst({ where: { id: targetId, roomId } });
+          if (!target) {
+            throw new AppError('NOT_FOUND', 'Participante não encontrado nesta sala.');
+          }
+          await prisma.member.delete({ where: { id: target.id } });
+        });
+        // Avisa e desconecta o removido antes do snapshot (ele não o recebe).
+        namespace.to(memberChannel(targetId)).emit(SERVER_EVENTS.SYSTEM_ERROR, {
+          code: 'REMOVED_FROM_ROOM',
+          message: 'Você foi removido da sala pelo anfitrião.',
+        });
+        const targets = await namespace.in(memberChannel(targetId)).fetchSockets();
+        for (const targetSocket of targets) targetSocket.disconnect(true);
+        const snapshot = await snapshotFor(roomId);
+        namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
+        ack?.({ ok: true, data: { removedMemberId: targetId } });
+      } catch (error) {
+        ack?.({ ok: false, error: toAckError(error) });
+      }
+    });
+
+    socket.on(CLIENT_EVENTS.ROOM_CLOSE, async (_payload: unknown, ack?: (r: AckResult<unknown>) => void) => {
+      try {
+        const member = await db.run(() => requireCurrentMembership(prisma, state));
+        const roomId = state.roomId!;
+        await db.run(() => requireHost(prisma, roomId, member.id));
+        await db.run(async () => {
+          const room = await prisma.room.findUniqueOrThrow({ where: { id: roomId } });
+          if (room.state !== 'LOBBY') {
+            throw new AppError('CONFLICT', 'Só é possível fechar a sala no lobby.');
+          }
+          await prisma.room.update({ where: { id: roomId }, data: { state: 'CANCELLED' } });
+        });
+        const snapshot = await snapshotFor(roomId);
+        namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
+        ack?.({ ok: true, data: { state: 'CANCELLED' } });
       } catch (error) {
         ack?.({ ok: false, error: toAckError(error) });
       }
@@ -242,7 +338,7 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
         const rules = await auction.loadRules(roomId);
         const result = await auction.startAuction(roomId, rules);
 
-        const snapshot = await db.run(() => buildRoomSnapshot(roomId, { prisma }));
+        const snapshot = await snapshotFor(roomId);
         namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
         ack?.({ ok: true, data: { lotId: result.lotId } });
       } catch (error) {
@@ -265,7 +361,7 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
           operationId: body.operationId,
         });
 
-        const snapshot = await db.run(() => buildRoomSnapshot(roomId, { prisma }));
+        const snapshot = await snapshotFor(roomId);
         namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
         ack?.({ ok: true, data: bid });
       } catch (error) {
@@ -287,7 +383,7 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
         });
 
         namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.TEAM_UPDATED, result);
-        const snapshot = await db.run(() => buildRoomSnapshot(roomId, { prisma }));
+        const snapshot = await snapshotFor(roomId);
         namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
         ack?.({ ok: true, data: result });
       } catch (error) {
@@ -308,7 +404,7 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
         });
 
         namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.TEAM_CONFIRMED, confirmed);
-        const snapshot = await db.run(() => buildRoomSnapshot(roomId, { prisma }));
+        const snapshot = await snapshotFor(roomId);
         namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
         ack?.({ ok: true, data: confirmed });
       } catch (error) {
@@ -354,7 +450,7 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
         });
 
         namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.TOURNAMENT_UPDATED, result);
-        const snapshot = await db.run(() => buildRoomSnapshot(roomId, { prisma }));
+        const snapshot = await snapshotFor(roomId);
         namespace.to(roomChannel(roomId)).emit(SERVER_EVENTS.ROOM_SNAPSHOT, snapshot);
         ack?.({ ok: true, data: result });
       } catch (error) {
@@ -417,6 +513,7 @@ export function createGateway(httpServer: HttpServer, options: GatewayOptions): 
     battles,
     tournaments,
     close: async () => {
+      clearInterval(snapshotTimer);
       await io.close();
       // Cliente exclusivo do serviço de equipes (criado aqui).
       await teamPrisma?.$disconnect();

@@ -6,6 +6,8 @@
 export const CLIENT_EVENTS = {
   ROOM_JOIN: 'room:join',
   ROOM_READY: 'room:ready',
+  ROOM_REMOVE_MEMBER: 'room:remove-member',
+  ROOM_CLOSE: 'room:close',
   AUCTION_START: 'auction:start',
   AUCTION_BID: 'auction:bid',
   AUCTION_PASS: 'auction:pass',
