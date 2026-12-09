@@ -587,34 +587,43 @@ rodada com estado e vencedor, e a classificação ordenada).
   `Session.id` (uma sessão = um participante). A migration
   `20261202000000_session` faz o backfill dos membros legados com sessões já
   expiradas e sem token conhecido — não podem ser reutilizadas.
-- **Gateway Socket.IO incompleto**: existem `room:join`, `room:ready`,
+- **Gateway Socket.IO**: existem `room:join`, `room:ready`,
+  `room:remove-member` (só anfitrião, só no lobby; o removido é avisado e
+  desconectado), `room:close` (anfitrião, lobby → `CANCELLED`),
   `auction:start`, `auction:bid`, `team:select-preset`, `team:confirm`,
-  `battle:choose`, `tournament:configure` e `tournament:start`. Falta a remoção
-  de participante do lobby e o resto do protocolo de eventos (a reconexão é por
-  novo socket + `room:join`, coberta com teste na Fase 7).
+  `battle:choose`, `tournament:configure` e `tournament:start`. O snapshot é
+  reemitido a cada 30 s para salas com sockets conectados e
+  `isConnected` é calculado dos sockets reais (a reconexão é por novo
+  socket + `room:join`, coberta com teste na Fase 7).
 - **Catálogo é só leitura**: a importação é um comando administrativo
   (`catalog:import`); não há rota HTTP para importar nem trigger automático.
   A elegibilidade e os presets foram calculados com a versão 0.11.11 do
   Showdown — trocar a versão exige reimportar.
 - **Presets automáticos são genéricos**: spread neutro de EVs e movimentos por
-  poder de base. Não são "melhores" nem otimizados (RF-18); presets manuais
-  alternativos (atacante físico, defensivo, suporte) ainda não existem.
+  poder de base. Não são "melhores" nem otimizados (RF-18). Presets manuais
+  alternativos existem via `POST /api/pokemon/:pokemonId/presets` (validados
+  pelo `TeamValidator`, versionados), com formulário no Team Builder.
 - **Frontend mínimo ligado à API real** (`apps/web`): cobre sessão, sala,
-  lobby, leilão, Team Builder, preparação do campeonato, chave, batalha e
-  resultado sobre o snapshot autoritativo. Limites conhecidos: não há
-  espectador de batalha já iniciada (o painel abre ao iniciar/reaproveitar a
-  partida pronta), a ordem do time no preview é confirmada sem reordenação
-  manual, e `isConnected` do snapshot é sempre falso (o gateway não passa
-  `connectedMemberIds`) — a presença é rastreada no cliente via
-  `room:member-updated`.
+  lobby (com remoção/fechamento), leilão, Team Builder (com preset manual),
+  preparação do campeonato, chave, batalha e resultado sobre o snapshot
+  autoritativo. Espectador pode abrir batalha já iniciada pelo `matchId`
+  persistido na chave, e o team preview permite reordenar. Em produção a
+  Vercel hospeda o estático com `VITE_API_URL` apontando para a API
+  (processo longo; Socket.IO não roda serverless) — passo a passo em
+  `docs/DEPLOY.md`. A API também serve `apps/web/dist` na mesma origem
+  quando presente (`WEB_DIST_PATH`).
   Detalhamento em `docs/DEVELOPMENT_PLAN.md`.
 - **Batalha só em singles**: o backend valida `move N` contra `active[0]` e a
   troca forçada contra o roster inteiro; as tabelas de dupla não estão
   implementadas. O formato `gen9nationaldexag` usado nos testes é de singles
   (`gameType: singles`).
 - **Decisão expirada**: sem resposta do cliente em 60 s, o backend envia
-  `default` e o simulador escolhe sozinho. Não há aviso ao cliente de que a
-  escolha foi automática.
+  `default` e o simulador escolhe sozinho. O timeout é anunciado como evento
+  público `decision-timeout` (o frontend mostra "Decisão automática aplicada")
+  e coberto por teste de integração.
+- **CI**: `.github/workflows/ci.yml` roda em push/PR para `main` — PostgreSQL
+  17, migrations, typecheck, build e todos os testes (inclui integração contra
+  o banco real). Deploy manual documentado em `docs/DEPLOY.md`.
 - **Concorrência no adapter-pg**: o `@prisma/adapter-pg` reusa a prepared
   statement sem nome na mesma conexão e mistura resultados quando duas queries
   voam no mesmo cliente Prisma. O repositório se protege com um cliente por
@@ -622,17 +631,17 @@ rodada com estado e vencedor, e a classificação ordenada).
   as queries do mesmo cliente — no gateway isso significa que um snapshot grande
   atrasa os eventos da mesma sala.
 
-## 17. Estado verificado (2026-12-08)
+## 17. Estado verificado (2026-12-09)
 
 | Verificação | Resultado |
 |---|---|
 | `pnpm -r build` | 5 projetos, sucesso (`apps/web` incluído; `vite build` verde) |
 | `pnpm -r typecheck` | 5 projetos, sucesso |
-| `pnpm -r test` | `shared` 0 testes (sem arquivos), `domain` 63/63, `showdown-adapter` 36/36 — 99 testes |
-| `vitest run` (api, com `DATABASE_URL` real) | `api` 56/56 — 12 arquivos, incluindo os testes de integração contra PostgreSQL real e o E2E da Fase 7 (4 participantes: leilão completo, equipes, eliminação e final) |
+| `pnpm -r test` | `shared` 0 testes (sem arquivos), `domain` 63/63, `showdown-adapter` 36/36, `web` 4/4 (`battleOptions`) — 103 testes |
+| `vitest run` (api, com `DATABASE_URL` real) | `api` 60/60 — 13 arquivos, incluindo os testes de integração contra PostgreSQL real, o E2E da Fase 7 (4 participantes: leilão completo, equipes, eliminação e final) e `lobby-admin` (remoção/fechamento, preset manual, timeout de decisão) |
 | `prisma migrate deploy` | migrations `20261201000000_init`, `20261202000000_session`, `20261203000000_catalog_presets`, `20261207000000_auction`, `20261207010000_team` e `20261208010000_tournament` aplicadas em PostgreSQL real |
 | `pnpm --filter @pokemon-draft/api run catalog:import` | 1517 catalogadas, 1196 elegíveis, 1196 com preset validado, 0 pendências |
 | `pnpm proof:battle` | formato `gen9nationaldexag` confirmado, 2 equipes válidas, batalha concluída (`vencedor=p2`), 200 linhas públicas e 17/21 eventos privados por lado |
 
-**Total com banco:** 63 (domínio) + 36 (adaptador) + 56 (api) = 155 testes, todos
-passando.
+**Total com banco:** 63 (domínio) + 36 (adaptador) + 60 (api) + 4 (web) = 163
+testes, todos passando.

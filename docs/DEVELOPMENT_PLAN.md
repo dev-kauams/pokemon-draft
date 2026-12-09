@@ -45,7 +45,10 @@
       para a API (HTTP e WebSocket) em desenvolvimento. O snapshot
       autoritativo é a única fonte do estado; o frontend apenas renderiza e
       emite comandos com ack.
-- [ ] Pipeline de testes/lint/typecheck no CI.
+- [x] Pipeline de testes/lint/typecheck no CI.
+      `.github/workflows/ci.yml`: PostgreSQL 17 como serviço, migrations,
+      `pnpm -r typecheck`, `pnpm -r build` e `pnpm -r test` (inclui os testes
+      de integração contra o banco real).
 
 ## Fase 2 — Catálogo e sala
 
@@ -63,15 +66,16 @@
       Presets manuais alternativos ainda não existem.
 - [x] Rotas de catálogo: `GET /api/pokemon` (pesquisa),
       `GET /api/pokemon/coverage`, `GET /api/pokemon/:pokemonId`.
-- [ ] Criar/entrar em sala, código de convite, prontidão, remoção no lobby.
-      Criar e entrar em sala já funciona por HTTP (`POST /api/rooms`,
-      `POST /api/rooms/join`); a prontidão já funciona por Socket.IO
-      (`room:ready`); falta a remoção de participante e o fechamento/início do
-      lobby.
-- [ ] Snapshot autoritativo e reconexão.
-      O snapshot autoritativo já é emitido em `room:join`/`room:ready`; falta a
-      política de reconexão (reexecutar `room:join` ao voltar) e o snapshot
-      periódico.
+- [x] Criar/entrar em sala, código de convite, prontidão, remoção no lobby.
+      Criar e entrar em sala por HTTP; prontidão, remoção de participante
+      (`room:remove-member`, só o anfitrião e só no lobby) e fechamento da
+      sala (`room:close` → `CANCELLED`) por Socket.IO com snapshot broadcast.
+      O removido recebe `system:error` `REMOVED_FROM_ROOM` e é desconectado.
+- [x] Snapshot autoritativo e reconexão.
+      Snapshot emitido em `room:join`/`room:ready`/acks e a cada 30 s pelo
+      gateway para salas com sockets conectados; presença (`isConnected`)
+      calculada dos sockets reais do canal. Reconexão = novo socket +
+      `room:join` idempotente (testado na Fase 7; o frontend reentra sozinho).
 
 ## Fase 3 — Leilão funcional
 
