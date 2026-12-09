@@ -103,7 +103,14 @@ export default function App() {
       };
       socket.on(SERVER_EVENTS.TOURNAMENT_UPDATED, refresh);
       socket.on(SERVER_EVENTS.BATTLE_ENDED, refresh);
-      socket.on(SERVER_EVENTS.SYSTEM_ERROR, (payload: { message?: string }) => {
+      socket.on(SERVER_EVENTS.SYSTEM_ERROR, (payload: { code?: string; message?: string }) => {
+        if (payload.code === 'REMOVED_FROM_ROOM') {
+          localStorage.removeItem(STORAGE_ROOM);
+          localStorage.removeItem(STORAGE_MEMBER);
+          roomIdRef.current = null;
+          window.location.reload();
+          return;
+        }
         if (payload.message) onError(payload.message);
       });
 
@@ -165,6 +172,20 @@ export default function App() {
     const roomId = roomIdRef.current;
     if (socket && roomId) void joinCurrentRoom(roomId, socket);
   }, [joinCurrentRoom]);
+
+  // Removido pelo anfitrião (ou sala recriada): meu membro some do snapshot.
+  useEffect(() => {
+    if (!snapshot || !myMemberId) return;
+    if (snapshot.state === 'CANCELLED') return;
+    if (!snapshot.members.some((member) => member.id === myMemberId)) {
+      localStorage.removeItem(STORAGE_ROOM);
+      localStorage.removeItem(STORAGE_MEMBER);
+      roomIdRef.current = null;
+      setSnapshot(null);
+      setMyMemberId(null);
+      onError('Você não participa mais desta sala.');
+    }
+  }, [snapshot, myMemberId, onError]);
 
   return (
     <div className="app">

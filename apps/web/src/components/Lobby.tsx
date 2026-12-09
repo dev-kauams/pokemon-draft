@@ -33,6 +33,22 @@ export function Lobby({ snapshot, myMemberId, connected, emit, onError }: LobbyP
     if (!ack.ok) onError(ack.error.message);
   }
 
+  async function removeMember(memberId: string, name: string): Promise<void> {
+    if (!window.confirm(`Remover ${name} da sala?`)) return;
+    setBusy(true);
+    const ack = await emit(CLIENT_EVENTS.ROOM_REMOVE_MEMBER, { memberId });
+    setBusy(false);
+    if (!ack.ok) onError(ack.error.message);
+  }
+
+  async function closeRoom(): Promise<void> {
+    if (!window.confirm('Fechar esta sala? Os participantes serão retirados.')) return;
+    setBusy(true);
+    const ack = await emit(CLIENT_EVENTS.ROOM_CLOSE, {});
+    setBusy(false);
+    if (!ack.ok) onError(ack.error.message);
+  }
+
   async function copyCode(): Promise<void> {
     try {
       await navigator.clipboard.writeText(snapshot.inviteCode);
@@ -83,6 +99,16 @@ export function Lobby({ snapshot, myMemberId, connected, emit, onError }: LobbyP
                     {member.acquiredPokemon.map((p) => p.baseSpecies).join(', ')}
                   </span>
                 ) : null}
+                {isHost && member.id !== myMemberId ? (
+                  <button
+                    type="button"
+                    className="btn btn--ghost"
+                    disabled={busy}
+                    onClick={() => void removeMember(member.id, member.displayName)}
+                  >
+                    Remover
+                  </button>
+                ) : null}
               </li>
             );
           })}
@@ -98,14 +124,19 @@ export function Lobby({ snapshot, myMemberId, connected, emit, onError }: LobbyP
             {me?.isReady ? 'Desmarcar prontidão' : 'Estou pronto'}
           </button>
           {isHost ? (
-            <button
-              type="button"
-              className="btn btn--primary"
-              disabled={busy || !allReady}
-              onClick={() => void startAuction()}
-            >
-              Iniciar leilão
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn btn--primary"
+                disabled={busy || !allReady}
+                onClick={() => void startAuction()}
+              >
+                Iniciar leilão
+              </button>
+              <button type="button" className="btn" disabled={busy} onClick={() => void closeRoom()}>
+                Fechar sala
+              </button>
+            </>
           ) : null}
         </div>
         {isHost && !allReady ? (
