@@ -1,4 +1,10 @@
-import type { RosterView } from '@pokemon-draft/shared';
+import type { PokemonSet, PresetView, RosterView } from '@pokemon-draft/shared';
+
+/**
+ * Base da API: vazia em dev (proxy do Vite) e na mesma origem em produção;
+ * `VITE_API_URL` quando o frontend é hospedado separado (ex.: Vercel).
+ */
+export const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? '';
 
 /**
  * Cliente HTTP da API (README §11.3: serviços separados da renderização).
@@ -12,7 +18,7 @@ interface ApiEnvelope<T> {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(`${API_BASE}${path}`, {
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     ...init,
@@ -55,6 +61,18 @@ export async function joinRoom(code: string): Promise<JoinedRoom> {
 
 export async function getRoster(roomId: string): Promise<RosterView> {
   return request<RosterView>(`/api/rooms/${roomId}/roster`);
+}
+
+/** Preset manual alternativo (RF-18), validado pelo simulador no backend. */
+export async function createManualPreset(
+  pokemonId: string,
+  set: PokemonSet,
+  name?: string,
+): Promise<PresetView> {
+  return request<PresetView>(`/api/pokemon/${pokemonId}/presets`, {
+    method: 'POST',
+    body: JSON.stringify({ ...(name ? { name } : {}), set }),
+  });
 }
 
 export interface StartedMatch {

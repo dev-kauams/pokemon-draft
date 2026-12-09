@@ -1,5 +1,6 @@
 import type { AckResult } from '@pokemon-draft/shared';
 import { io, type Socket } from 'socket.io-client';
+import { API_BASE } from './api.js';
 
 /**
  * Socket da sala (namespace `/room`, cookie de sessão same-origin via proxy
@@ -9,7 +10,8 @@ import { io, type Socket } from 'socket.io-client';
 export type EmitWithAck = <T>(event: string, payload: unknown) => Promise<AckResult<T>>;
 
 export function connectRoomSocket(): Socket {
-  return io('/room', { withCredentials: true, transports: ['websocket', 'polling'] });
+  const url = API_BASE ? `${API_BASE}/room` : '/room';
+  return io(url, { withCredentials: true, transports: ['websocket', 'polling'] });
 }
 
 export function emitWithAck<T>(
