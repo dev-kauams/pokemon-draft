@@ -5,7 +5,10 @@
 > relatório de cobertura), Fase 3 (leilão funcional: fila persistida, lances
 > idempotentes, cronômetro autoritativo e liquidação transacional), Fase 4
 > (Team Builder: seleção de preset por slot adquirido, validação da equipe em
-> duas camadas e snapshot imutável) e prova técnica do simulador.
+> duas camadas e snapshot imutável), Fase 5 (batalha no backend com decisões
+> via Socket.IO), Fase 6 (torneio persistido: chave e classificação) e Fase 7
+> (QA e estabilização: concorrência entre instâncias, reconexão/replay e E2E
+> com 4 participantes até o campeão).
 > Este documento reflete a implementação real do repositório.
 
 ## 1. Estado real do repositório
@@ -585,7 +588,8 @@ rodada com estado e vencedor, e a classificação ordenada).
 - **Gateway Socket.IO incompleto**: existem `room:join`, `room:ready`,
   `auction:start`, `auction:bid`, `team:select-preset`, `team:confirm`,
   `battle:choose`, `tournament:configure` e `tournament:start`. Falta a remoção
-  de participante do lobby, a reconexão e o resto do protocolo de eventos.
+  de participante do lobby e o resto do protocolo de eventos (a reconexão é por
+  novo socket + `room:join`, coberta com teste na Fase 7).
 - **Catálogo é só leitura**: a importação é um comando administrativo
   (`catalog:import`); não há rota HTTP para importar nem trigger automático.
   A elegibilidade e os presets foram calculados com a versão 0.11.11 do
@@ -593,7 +597,8 @@ rodada com estado e vencedor, e a classificação ordenada).
 - **Presets automáticos são genéricos**: spread neutro de EVs e movimentos por
   poder de base. Não são "melhores" nem otimizados (RF-18); presets manuais
   alternativos (atacante físico, defensivo, suporte) ainda não existem.
-- **Fase 7 pendente**: frontend e E2E ainda não existem.
+- **Frontend ainda não existe** (`apps/` só tem `api`): o E2E da Fase 7 roda
+  sobre HTTP + Socket.IO + banco reais, sem navegador.
   Detalhamento em `docs/DEVELOPMENT_PLAN.md`.
 - **Batalha só em singles**: o backend valida `move N` contra `active[0]` e a
   troca forçada contra o roster inteiro; as tabelas de dupla não estão
@@ -616,10 +621,10 @@ rodada com estado e vencedor, e a classificação ordenada).
 | `pnpm -r build` | 4 projetos, sucesso |
 | `pnpm -r typecheck` | 4 projetos, sucesso |
 | `pnpm -r test` | `shared` 0 testes (sem arquivos), `domain` 63/63, `showdown-adapter` 36/36 — 99 testes |
-| `vitest run` (api, com `DATABASE_URL` real) | `api` 49/49 — 10 arquivos, incluindo 46 testes de integração contra PostgreSQL real (a batalha e o torneio são alguns deles) |
+| `vitest run` (api, com `DATABASE_URL` real) | `api` 56/56 — 12 arquivos, incluindo os testes de integração contra PostgreSQL real e o E2E da Fase 7 (4 participantes: leilão completo, equipes, eliminação e final) |
 | `prisma migrate deploy` | migrations `20261201000000_init`, `20261202000000_session`, `20261203000000_catalog_presets`, `20261207000000_auction`, `20261207010000_team` e `20261208010000_tournament` aplicadas em PostgreSQL real |
 | `pnpm --filter @pokemon-draft/api run catalog:import` | 1517 catalogadas, 1196 elegíveis, 1196 com preset validado, 0 pendências |
 | `pnpm proof:battle` | formato `gen9nationaldexag` confirmado, 2 equipes válidas, batalha concluída (`vencedor=p2`), 200 linhas públicas e 17/21 eventos privados por lado |
 
-**Total com banco:** 63 (domínio) + 36 (adaptador) + 49 (api) = 148 testes, todos
+**Total com banco:** 63 (domínio) + 36 (adaptador) + 56 (api) = 155 testes, todos
 passando.

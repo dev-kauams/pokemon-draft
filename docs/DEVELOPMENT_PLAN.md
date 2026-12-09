@@ -149,8 +149,32 @@
 
 ## Fase 7 — QA e estabilização
 
-- [ ] Testes de concorrência de lances.
-- [ ] Testes de reconexão e repetição de eventos.
+- [x] Testes de concorrência de lances.
+      `apps/api/src/__tests__/phase7.integration.test.ts` disputa o mesmo lote
+      com **dois motores e dois clientes Prisma** (duas instâncias do servidor):
+      lances paralelos mantêm ordem serializável e sequências únicas, o mesmo
+      `operationId` em paralelo grava um lance só, e fechamento concorrente
+      liquida uma única vez (um `LedgerEntry`, um débito). A corrida expôs dois
+      defeitos reais no motor, corrigidos: falha de serialização/duplicidade
+      (`P2034`/`P2002`) vira retentativa revalidada em vez de erro ao cliente, e
+      a idempotência passou a ser checada **dentro** da transação (o replay
+      paralelo caía em `SELF_OUTBID` contra o próprio lance já aceito).
+- [x] Testes de reconexão e repetição de eventos.
+      Desconexão não remove o membro; novo socket com o mesmo token faz
+      `room:join` outra vez e recebe o snapshot autoritativo sem duplicar
+      membro (prontidão preservada). `room:join`/`room:ready` repetidos são
+      idempotentes, e a repetição de uma decisão de batalha com o mesmo
+      `operationId` é recusada (`DUPLICATE_OPERATION`) sem derrubar a batalha
+      (teste na suíte da Fase 5).
 - [x] Verificação de vazamento de solicitações privadas (prova técnica + teste de
       batalha real).
-- [ ] E2E: 4 participantes, leilão completo, equipes, campeonato, final.
+- [x] E2E: 4 participantes, leilão completo, equipes, campeonato, final.
+      `apps/api/src/__tests__/e2e.integration.test.ts`: sala real via HTTP +
+      Socket.IO, leilão sobre a fila do catálogo até todos terem 6 Pokémon
+      (saldo conferido), presets e confirmação via socket, torneio de
+      eliminação com as três batalhas decididas por decisões reais via socket,
+      até `championId` e sala `COMPLETED`. O E2E expôs um defeito que as suítes
+      isoladas não viam: partida de torneio nasce `READY` e o `BattleService`,
+      ao reaproveitá-la, não a marcava `IN_PROGRESS` — o resultado era
+      recusado pelo guard de transição e a chave nunca avançava. Corrigido no
+      `startBattle` (READY → IN_PROGRESS ao reaproveitar).

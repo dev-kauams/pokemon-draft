@@ -105,6 +105,18 @@ export interface ClosedLot {
 
 const MAX_TRANSACTION_ATTEMPTS = 5;
 
+/**
+ * Conflito entre instâncias do servidor: `P2034` (falha de serialização da
+ * transação) e `P2002` (índice único em `operationId`/`sequence`) significam
+ * "outro motor caiu antes" — a operação é refeita e revalidada, nunca
+ * devolvida ao cliente como erro inesperado.
+ */
+function isConcurrencyConflict(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const code = (error as { code?: string }).code;
+  return code === 'P2034' || code === 'P2002';
+}
+
 export class AuctionEngine {
   private readonly prisma: PrismaClient;
   private readonly emitter: AuctionEmitter | undefined;
@@ -252,32 +264,34 @@ export class AuctionEngine {
   }): Promise<PlacedBid> {
     const rules = await this.loadRulesInternal(input.roomId);
 
-    // Idempotência (RF-11): o mesmo comando repetido não cria dois lances.
-    const replay = await this.prisma.bid.findUnique({ where: { operationId: input.operationId } });
-    if (replay) {
-      if (replay.lotId !== input.lotId) {
-        throw new AuctionError(
-          'OPERATION_ID_REUSED',
-          'Este identificador de operação já foi usado em outro lance.',
-        );
-      }
-      const lot = await this.prisma.lot.findUniqueOrThrow({ where: { id: replay.lotId } });
-      return {
-        bidId: replay.id,
-        lotId: replay.lotId,
-        memberId: replay.memberId,
-        amount: replay.amount,
-        sequence: replay.sequence,
-        acceptedAt: replay.acceptedAt.toISOString(),
-        endsAt: (lot.endsAt ?? this.now()).toISOString(),
-        extensionCount: lot.extensionCount,
-        idempotentReplay: true,
-      };
-    }
-
     for (let attempt = 0; attempt < MAX_TRANSACTION_ATTEMPTS; attempt += 1) {
+      // Idempotência (RF-11): o mesmo comando repetido não cria dois lances.
+      // Rechecada a cada tentativa: em corrida entre instâncias, o outro
+      // motor pode ter gravado o mesmo `operationId` enquanto este tentava.
+      const replay = await this.prisma.bid.findUnique({ where: { operationId: input.operationId } });
+      if (replay) {
+        if (replay.lotId !== input.lotId) {
+          throw new AuctionError(
+            'OPERATION_ID_REUSED',
+            'Este identificador de operação já foi usado em outro lance.',
+          );
+        }
+        const lot = await this.prisma.lot.findUniqueOrThrow({ where: { id: replay.lotId } });
+        return {
+          bidId: replay.id,
+          lotId: replay.lotId,
+          memberId: replay.memberId,
+          amount: replay.amount,
+          sequence: replay.sequence,
+          acceptedAt: replay.acceptedAt.toISOString(),
+          endsAt: (lot.endsAt ?? this.now()).toISOString(),
+          extensionCount: lot.extensionCount,
+          idempotentReplay: true,
+        };
+      }
+
       const result = await this.placeBidOnce(input, rules);
-      if (result.kind === 'accepted') return result.bid;
+      if (result.kind === 'accepted' || result.kind === 'replay') return result.bid;
       if (result.kind === 'conflict') continue; // lance concorrente: revalida
       throw result.error;
     }
@@ -289,6 +303,7 @@ export class AuctionEngine {
     rules: AuctionRules,
   ): Promise<
     | { kind: 'accepted'; bid: PlacedBid }
+    | { kind: 'replay'; bid: PlacedBid }
     | { kind: 'conflict' }
     | { kind: 'rejected'; error: AuctionError }
   > {
@@ -297,6 +312,35 @@ export class AuctionEngine {
     try {
       const outcome = await this.prisma.$transaction(
         async (tx) => {
+          // Idempotência dentro da transação (RF-11): em corrida entre
+          // instâncias, o `operationId` pode ter sido gravado depois da
+          // checagem externa — sem isto, o replay cairia nas validações
+          // abaixo (ex.: SELF_OUTBID contra o próprio lance já aceito).
+          const replay = await tx.bid.findUnique({ where: { operationId: input.operationId } });
+          if (replay) {
+            if (replay.lotId !== input.lotId) {
+              throw new AuctionError(
+                'OPERATION_ID_REUSED',
+                'Este identificador de operação já foi usado em outro lance.',
+              );
+            }
+            const replayLot = await tx.lot.findUniqueOrThrow({ where: { id: replay.lotId } });
+            return {
+              kind: 'replay' as const,
+              bid: {
+                bidId: replay.id,
+                lotId: replay.lotId,
+                memberId: replay.memberId,
+                amount: replay.amount,
+                sequence: replay.sequence,
+                acceptedAt: replay.acceptedAt.toISOString(),
+                endsAt: (replayLot.endsAt ?? now).toISOString(),
+                extensionCount: replayLot.extensionCount,
+                idempotentReplay: true,
+              },
+            };
+          }
+
           const lot = await tx.lot.findUnique({
             where: { id: input.lotId },
             include: { bids: { orderBy: { sequence: 'desc' }, take: 1 } },
@@ -465,6 +509,12 @@ export class AuctionEngine {
       if (error instanceof AuctionError) {
         return { kind: 'rejected', error };
       }
+      // Outra instância confirmou um lance concorrente (serialização ou
+      // índice único): a transação inteira foi desfeita, então basta
+      // revalidar na próxima tentativa.
+      if (isConcurrencyConflict(error)) {
+        return { kind: 'conflict' };
+      }
       throw error;
     }
   }
@@ -578,7 +628,12 @@ export class AuctionEngine {
         timeout: 15000,
         maxWait: 10000,
       },
-    );
+    ).catch((error: unknown) => {
+      // Corrida com outro encerrador: a transação foi desfeita e o lote
+      // continua ACTIVE; o ticker tenta de novo na rodada seguinte.
+      if (isConcurrencyConflict(error)) return null;
+      throw error;
+    });
 
     if (!outcome) return null;
 

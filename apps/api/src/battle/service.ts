@@ -183,7 +183,7 @@ export class BattleService {
       orderBy: { createdAt: 'desc' },
     });
 
-    const match =
+    let match =
       existing ??
       (await this.prisma.match.create({
         data: {
@@ -193,6 +193,17 @@ export class BattleService {
           state: 'IN_PROGRESS',
         },
       }));
+
+    // Partida de torneio nasce READY: ao reaproveitá-la, ela precisa entrar
+    // em IN_PROGRESS — senão o guard de transição recusa o resultado final
+    // e a batalha disputada nunca é persistida nem avança a chave.
+    if (match.state === 'READY') {
+      await this.prisma.match.updateMany({
+        where: { id: match.id, state: 'READY' },
+        data: { state: 'IN_PROGRESS' },
+      });
+      match = { ...match, state: 'IN_PROGRESS' };
+    }
 
     const battle: ActiveBattle = {
       matchId: match.id,

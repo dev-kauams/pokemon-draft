@@ -386,4 +386,88 @@ describeDb('Batalha no backend (Fase 5)', () => {
 
     await cleanup(roomId, [p1, p2]);
   }, 120_000);
+
+  it('repetição de decisão (mesmo operationId): a segunda é recusada e a batalha conclui', async () => {
+    const { roomId, p1, p2 } = await setupRoomWithConfirmedTeams();
+
+    const counters = { p1: 0, p2: 0 };
+    let replayDone = false;
+    let resolveFirst!: (value: { matchId: string; payload: Record<string, unknown> }) => void;
+    const firstPromise = new Promise<{ matchId: string; payload: Record<string, unknown> }>((resolve) => {
+      resolveFirst = resolve;
+    });
+
+    const answer = (member: MemberSession, side: 'p1' | 'p2') => {
+      member.socket.on(SERVER_EVENTS.BATTLE_PRIVATE_REQUEST, async (payload: {
+        matchId: string;
+        type: string;
+        payload: Record<string, unknown>;
+      }) => {
+        if (payload.type !== 'request') return;
+        counters[side] += 1;
+        // A primeira solicitação de p1 é respondida pelo próprio teste,
+        // para exercitar a repetição do mesmo operationId.
+        if (side === 'p1' && !replayDone) {
+          resolveFirst(payload);
+          return;
+        }
+        const choice = chooseFromRequest(payload.payload);
+        const ack = await emitWithAck(member.socket, CLIENT_EVENTS.BATTLE_CHOOSE, {
+          battleId: payload.matchId,
+          choice,
+          operationId: `${payload.matchId}:${side}:${counters[side]}`,
+        });
+        if (!ack.ok) throw new Error(`${side}: ${choice} -> ${JSON.stringify(ack.error)}`);
+      });
+    };
+    answer(p1, 'p1');
+    answer(p2, 'p2');
+
+    const ended = new Promise<{ winnerId: string | null; isDraw: boolean }>((resolve) => {
+      const onEnd = (payload: { winnerId: string | null; isDraw: boolean }) => resolve(payload);
+      p1.socket.on(SERVER_EVENTS.BATTLE_ENDED, onEnd);
+      p2.socket.on(SERVER_EVENTS.BATTLE_ENDED, onEnd);
+    });
+
+    const start = await app.inject({
+      method: 'POST',
+      url: `/api/rooms/${roomId}/matches`,
+      headers: { cookie: `pd_session=${p1.token}` },
+      payload: { p1MemberId: p1.memberId, p2MemberId: p2.memberId },
+    });
+    expect(start.statusCode).toBe(200);
+    const matchId = start.json().data.matchId as string;
+
+    const first = await Promise.race([
+      firstPromise,
+      new Promise<never>((_resolve, reject) =>
+        setTimeout(() => reject(new Error('primeira solicitação de p1 não chegou')), 60_000),
+      ),
+    ]);
+    expect(first.matchId).toBe(matchId);
+
+    const operationId = `${matchId}:p1:1`;
+    const payload = { battleId: matchId, choice: chooseFromRequest(first.payload), operationId };
+
+    const ack1 = await emitWithAck(p1.socket, CLIENT_EVENTS.BATTLE_CHOOSE, payload);
+    expect(ack1.ok).toBe(true);
+
+    // Repetição exata (mesmo operationId): recusada como duplicada, sem
+    // consumir a solicitação seguinte nem derrubar a batalha.
+    const ack2 = await emitWithAck(p1.socket, CLIENT_EVENTS.BATTLE_CHOOSE, payload);
+    expect(ack2.ok).toBe(false);
+    if (!ack2.ok) expect(ack2.error.code).toBe('DUPLICATE_OPERATION');
+
+    replayDone = true;
+
+    const result = await Promise.race([
+      ended,
+      new Promise<never>((_resolve, reject) =>
+        setTimeout(() => reject(new Error('a batalha não terminou')), 120_000),
+      ),
+    ]);
+    expect(result.winnerId === p1.memberId || result.winnerId === p2.memberId || result.isDraw).toBe(true);
+
+    await cleanup(roomId, [p1, p2]);
+  }, 180_000);
 });
