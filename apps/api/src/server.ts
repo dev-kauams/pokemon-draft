@@ -1,3 +1,6 @@
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { dirname, extname, join, normalize, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import Fastify from 'fastify';
 import cookie from '@fastify/cookie';
 import rateLimit from '@fastify/rate-limit';
@@ -111,6 +114,56 @@ export async function buildServer(env = loadEnv()) {
     // quando a batalha termina.
     await registerTournamentRoutes(instance, { env, tournaments: gateway.tournaments });
   });
+
+  // Em produção a API pode servir o build do frontend (`apps/web/dist`) na
+  // mesma origem — cookie e socket same-origin, sem proxy. Ausente o
+  // diretório (dev/teste/CI), nada é registrado. Handler manual mínimo:
+  // assets conhecidos + fallback SPA para `index.html`.
+  const webDistPath = resolve(
+    env.WEB_DIST_PATH ??
+      join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'web', 'dist'),
+  );
+  if (existsSync(join(webDistPath, 'index.html'))) {
+    const contentTypes: Record<string, string> = {
+      '.html': 'text/html; charset=utf-8',
+      '.js': 'text/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.svg': 'image/svg+xml',
+      '.png': 'image/png',
+      '.ico': 'image/x-icon',
+      '.woff2': 'font/woff2',
+    };
+    app.setNotFoundHandler((request, reply) => {
+      const url = request.raw.url ?? '';
+      const pathname = normalize(decodeURIComponent(url.split('?')[0] ?? '/'));
+      if (
+        request.method !== 'GET' ||
+        pathname.startsWith('/api/') ||
+        pathname.startsWith('/socket.io')
+      ) {
+        return reply.code(404).send({
+          ok: false,
+          error: { code: 'NOT_FOUND', message: 'Rota não encontrada.' },
+        });
+      }
+      // Anti traversal: o caminho resolvido precisa ficar dentro do dist.
+      const filePath = resolve(join(webDistPath, pathname));
+      const inside = filePath === webDistPath || filePath.startsWith(webDistPath + sep);
+      if (
+        inside &&
+        request.method === 'GET' &&
+        existsSync(filePath) &&
+        statSync(filePath).isFile()
+      ) {
+        const type = contentTypes[extname(filePath)] ?? 'application/octet-stream';
+        return reply.type(type).send(readFileSync(filePath));
+      }
+      return reply
+        .type(contentTypes['.html']!)
+        .send(readFileSync(join(webDistPath, 'index.html')));
+    });
+  }
 
   // O motor do leilão transmite os eventos para a sala; o snapshot autoritativo
   // acompanha cada mudança relevante.
