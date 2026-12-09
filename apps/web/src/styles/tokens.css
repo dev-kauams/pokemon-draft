@@ -1,0 +1,39 @@
+/* Design tokens globais (README §11.3): uma fonte só para cor, espaço e tipo. */
+:root {
+  --color-bg: #0b1020;
+  --color-bg-grad: #131b36;
+  --color-surface: #141b31;
+  --color-surface-raised: #1c2542;
+  --color-border: #2b3757;
+  --color-text: #eef1ff;
+  --color-text-muted: #9aa6c7;
+  --color-accent: #ffb020;
+  --color-accent-hover: #ffc44d;
+  --color-accent-text: #1a1200;
+  --color-good: #3ddc84;
+  --color-bad: #ff6b6b;
+  --color-info: #6cb2ff;
+
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+
+  --radius-sm: 6px;
+  --radius-md: 12px;
+  --radius-lg: 20px;
+
+  --font-size-sm: 0.85rem;
+  --font-size-md: 1rem;
+  --font-size-lg: 1.25rem;
+  --font-size-xl: 1.75rem;
+  --font-size-hero: 2.75rem;
+
+  --font-family: system-ui, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --shadow-card: 0 8px 30px rgb(0 0 0 / 35%);
+  --transition-fast: 120ms ease;
+}
