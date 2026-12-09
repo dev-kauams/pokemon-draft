@@ -37,7 +37,14 @@
       `@fastify/rate-limit`, porque o hook `onRoute` do limitador roda de forma
       síncrona na declaração da rota —_declaração anterior ao carregamento do
       plugin ficaria sem limite_.
-- [ ] Frontend React + Vite com design tokens e layout base.
+- [x] Frontend React + Vite com design tokens e layout base.
+      `apps/web` ligado à API real: sessão de convidado, criar/entrar em
+      sala, lobby, leilão, Team Builder, preparação do campeonato, chave,
+      batalha e resultado. CSS próprio por componente (BEM + nesting, sem
+      CSS Modules), tokens globais em `styles/tokens.css`, proxy do Vite
+      para a API (HTTP e WebSocket) em desenvolvimento. O snapshot
+      autoritativo é a única fonte do estado; o frontend apenas renderiza e
+      emite comandos com ack.
 - [ ] Pipeline de testes/lint/typecheck no CI.
 
 ## Fase 2 — Catálogo e sala

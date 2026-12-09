@@ -8,7 +8,8 @@
 > duas camadas e snapshot imutável), Fase 5 (batalha no backend com decisões
 > via Socket.IO), Fase 6 (torneio persistido: chave e classificação) e Fase 7
 > (QA e estabilização: concorrência entre instâncias, reconexão/replay e E2E
-> com 4 participantes até o campeão).
+> com 4 participantes até o campeão). O frontend (`apps/web`, React + Vite)
+> entregue na sequência cobre o fluxo inteiro sobre a API real.
 > Este documento reflete a implementação real do repositório.
 
 ## 1. Estado real do repositório
@@ -24,6 +25,7 @@ adaptada ao monorepo pnpm.
 ```text
 apps/
   api/                     API HTTP (Fastify) + Socket.IO (a partir da Fase 1/2)
+  web/                     Frontend React + Vite (TypeScript, CSS próprio por componente)
 packages/
   shared/                  DTOs, estados do domínio, constantes e nomes de eventos
   domain/                  Regras puras de domínio (sem I/O, sem React, sem Showdown)
@@ -597,8 +599,14 @@ rodada com estado e vencedor, e a classificação ordenada).
 - **Presets automáticos são genéricos**: spread neutro de EVs e movimentos por
   poder de base. Não são "melhores" nem otimizados (RF-18); presets manuais
   alternativos (atacante físico, defensivo, suporte) ainda não existem.
-- **Frontend ainda não existe** (`apps/` só tem `api`): o E2E da Fase 7 roda
-  sobre HTTP + Socket.IO + banco reais, sem navegador.
+- **Frontend mínimo ligado à API real** (`apps/web`): cobre sessão, sala,
+  lobby, leilão, Team Builder, preparação do campeonato, chave, batalha e
+  resultado sobre o snapshot autoritativo. Limites conhecidos: não há
+  espectador de batalha já iniciada (o painel abre ao iniciar/reaproveitar a
+  partida pronta), a ordem do time no preview é confirmada sem reordenação
+  manual, e `isConnected` do snapshot é sempre falso (o gateway não passa
+  `connectedMemberIds`) — a presença é rastreada no cliente via
+  `room:member-updated`.
   Detalhamento em `docs/DEVELOPMENT_PLAN.md`.
 - **Batalha só em singles**: o backend valida `move N` contra `active[0]` e a
   troca forçada contra o roster inteiro; as tabelas de dupla não estão
@@ -618,8 +626,8 @@ rodada com estado e vencedor, e a classificação ordenada).
 
 | Verificação | Resultado |
 |---|---|
-| `pnpm -r build` | 4 projetos, sucesso |
-| `pnpm -r typecheck` | 4 projetos, sucesso |
+| `pnpm -r build` | 5 projetos, sucesso (`apps/web` incluído; `vite build` verde) |
+| `pnpm -r typecheck` | 5 projetos, sucesso |
 | `pnpm -r test` | `shared` 0 testes (sem arquivos), `domain` 63/63, `showdown-adapter` 36/36 — 99 testes |
 | `vitest run` (api, com `DATABASE_URL` real) | `api` 56/56 — 12 arquivos, incluindo os testes de integração contra PostgreSQL real e o E2E da Fase 7 (4 participantes: leilão completo, equipes, eliminação e final) |
 | `prisma migrate deploy` | migrations `20261201000000_init`, `20261202000000_session`, `20261203000000_catalog_presets`, `20261207000000_auction`, `20261207010000_team` e `20261208010000_tournament` aplicadas em PostgreSQL real |
