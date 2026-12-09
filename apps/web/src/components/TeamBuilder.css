@@ -42,6 +42,19 @@
     font-size: var(--font-size-sm);
   }
 
+  &__manual {
+    display: grid;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+
+    & label {
+      display: grid;
+      gap: var(--space-1);
+      color: var(--color-text-muted);
+      font-size: var(--font-size-sm);
+    }
+  }
+
   &__frozen li {
     border-bottom: 1px solid var(--color-border);
     padding: var(--space-1) 0;

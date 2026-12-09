@@ -6,7 +6,7 @@ import {
   type RoomSnapshot,
   type TeamState,
 } from '@pokemon-draft/shared';
-import { getRoster } from '../api.js';
+import { createManualPreset, getRoster } from '../api.js';
 import type { EmitWithAck } from '../socket.js';
 import './TeamBuilder.css';
 
@@ -33,6 +33,82 @@ function presetSummary(preset: PresetView): string {
   if (preset.set.ability) parts.push(`habilidade: ${preset.set.ability}`);
   if (preset.set.nature) parts.push(`natureza: ${preset.set.nature}`);
   return parts.join(' · ');
+}
+
+/** Preset manual alternativo (RF-18): validado pelo simulador no backend. */
+function ManualPresetForm({
+  pokemonId,
+  speciesName,
+  onCreated,
+  onError,
+}: {
+  pokemonId: string;
+  speciesName: string;
+  onCreated: (presetId: string) => void;
+  onError: (message: string) => void;
+}) {
+  const [name, setName] = useState('');
+  const [moves, setMoves] = useState('');
+  const [item, setItem] = useState('');
+  const [ability, setAbility] = useState('');
+  const [nature, setNature] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: React.FormEvent): Promise<void> {
+    event.preventDefault();
+    const moveList = moves.split(',').map((m) => m.trim()).filter(Boolean);
+    if (moveList.length === 0) {
+      onError('Informe ao menos um golpe para o preset manual.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const preset = await createManualPreset(
+        pokemonId,
+        {
+          species: speciesName,
+          moves: moveList,
+          ...(item.trim() ? { item: item.trim() } : {}),
+          ...(ability.trim() ? { ability: ability.trim() } : {}),
+          ...(nature.trim() ? { nature: nature.trim() } : {}),
+        },
+        name.trim() ? name.trim() : undefined,
+      );
+      onCreated(preset.id);
+    } catch (caught) {
+      onError(caught instanceof Error ? caught.message : 'Falha ao criar o preset manual.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <form className="team-builder__manual" onSubmit={(event) => void submit(event)}>
+      <label>
+        Nome do preset
+        <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Opcional" />
+      </label>
+      <label>
+        Golpes (separados por vírgula)
+        <input className="input" value={moves} required onChange={(e) => setMoves(e.target.value)} placeholder="Ex.: Thunderbolt, Volt Switch" />
+      </label>
+      <label>
+        Item
+        <input className="input" value={item} onChange={(e) => setItem(e.target.value)} />
+      </label>
+      <label>
+        Habilidade
+        <input className="input" value={ability} onChange={(e) => setAbility(e.target.value)} />
+      </label>
+      <label>
+        Natureza
+        <input className="input" value={nature} onChange={(e) => setNature(e.target.value)} placeholder="Ex.: Timid" />
+      </label>
+      <button type="submit" className="btn" disabled={busy}>
+        {busy ? 'Validando…' : 'Criar e usar preset manual'}
+      </button>
+    </form>
+  );
 }
 
 export function TeamBuilder({ snapshot, myMemberId, emit, onError }: TeamBuilderProps) {
@@ -155,6 +231,17 @@ export function TeamBuilder({ snapshot, myMemberId, emit, onError }: TeamBuilder
                     ) : (
                       <span className="muted team-builder__summary">Nenhum preset escolhido.</span>
                     )}
+                    <details>
+                      <summary className="muted">Criar preset manual</summary>
+                      <ManualPresetForm
+                        pokemonId={slot.pokemonId}
+                        speciesName={slot.presets[0]?.set.species ?? slot.baseSpecies}
+                        onError={onError}
+                        onCreated={(presetId) => {
+                          void loadRoster().then(() => selectPreset(slot.pokemonId, presetId));
+                        }}
+                      />
+                    </details>
                   </li>
                 );
               })}
