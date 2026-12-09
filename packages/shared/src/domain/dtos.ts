@@ -133,6 +133,8 @@ export interface BracketView {
   round: number;
   matches: Array<{
     id: string;
+    /** Id persistido da partida (`Match.id`); null até a partida ser criada. */
+    matchId: string | null;
     player1Id: string | null;
     player2Id: string | null;
     state: string;

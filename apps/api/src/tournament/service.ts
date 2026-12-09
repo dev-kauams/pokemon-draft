@@ -402,6 +402,7 @@ export class TournamentService {
           const persisted = rows.find((row) => row.bracketMatchId === match.id);
           return {
             id: match.id,
+            matchId: persisted?.id ?? null,
             player1Id: match.player1Id,
             player2Id: match.player2Id,
             state: persisted?.state ?? 'PENDING',

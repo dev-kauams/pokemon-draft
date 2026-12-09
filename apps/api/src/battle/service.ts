@@ -183,6 +183,21 @@ export class BattleService {
       orderBy: { createdAt: 'desc' },
     });
 
+    // Confronto já em andamento neste processo: reaproveitar sem reiniciar o
+    // simulador (espectador que abre o painel não pode reiniciar a batalha).
+    if (existing && existing.state === 'IN_PROGRESS' && this.active.has(existing.id)) {
+      return {
+        matchId: existing.id,
+        roomId: input.roomId,
+        p1MemberId: input.p1MemberId,
+        p2MemberId: input.p2MemberId,
+        state: existing.state,
+        winnerId: existing.winnerId,
+        turns: existing.turns,
+        formatId,
+      };
+    }
+
     let match =
       existing ??
       (await this.prisma.match.create({
@@ -397,6 +412,14 @@ export class BattleService {
     return new Promise<string>((resolve) => {
       const timer = setTimeout(() => {
         battle.pending.delete(side);
+        // Aviso público (sem conteúdo privado): o cliente mostra que a
+        // decisão foi automática em vez de parecer que o jogador escolheu.
+        void this.emitter.public(battle.roomId, battle.matchId, 'decision-timeout', {
+          matchId: battle.matchId,
+          memberId,
+          side,
+          choice: 'default',
+        });
         resolve('default');
       }, this.decisionTimeoutMs);
       timer.unref?.();
