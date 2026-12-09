@@ -1,0 +1,35 @@
+.home {
+  display: grid;
+  gap: var(--space-6);
+
+  &__intro {
+    font-size: var(--font-size-lg);
+    color: var(--color-text-muted);
+    max-width: 44rem;
+    margin: 0;
+  }
+
+  &__cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: var(--space-4);
+  }
+
+  &__card {
+    display: grid;
+    gap: var(--space-3);
+    align-content: start;
+  }
+
+  &__join {
+    display: grid;
+    gap: var(--space-3);
+
+    & label {
+      display: grid;
+      gap: var(--space-1);
+      color: var(--color-text-muted);
+      font-size: var(--font-size-sm);
+    }
+  }
+}
