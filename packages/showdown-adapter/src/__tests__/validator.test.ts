@@ -12,7 +12,8 @@ describe('TeamValidator (README RF-20)', () => {
     expect(p2.issues.map((i) => i.raw)).toEqual([]);
     expect(p1.valid).toBe(true);
     expect(p2.valid).toBe(true);
-  });
+    // Primeira validação carrega o formato: sob `pnpm -r test` paralelo estoura os 5 s padrão.
+  }, 30_000);
 
   it('rejeita movimento ilegal', () => {
     const invalid = [
