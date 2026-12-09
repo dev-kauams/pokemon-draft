@@ -2,6 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { CLIENT_EVENTS, SERVER_EVENTS } from '@pokemon-draft/shared';
 import type { EmitWithAck } from '../socket.js';
 import type { Socket } from 'socket.io-client';
+import {
+  optionsFromRequest,
+  speciesLabel,
+  type ChoiceRequest,
+} from '../battleOptions.js';
 import './BattlePanel.css';
 
 interface BattlePanelProps {
@@ -17,76 +22,11 @@ interface BattlePanelProps {
   onClose: () => void;
 }
 
-interface ChoiceRequest {
-  wait?: boolean;
-  teamPreview?: boolean;
-  forceSwitch?: unknown;
-  active?: Array<{ moves?: Array<{ move?: string; disabled?: boolean }> }>;
-  side?: {
-    pokemon?: Array<{ ident?: string; details?: string; condition?: string; active?: boolean }>;
-  };
-}
-
-interface ChoiceOption {
-  label: string;
-  choice: string;
-}
-
 interface EndedPayload {
   winnerId: string | null;
   isDraw: boolean;
   reason?: string | null;
   turns?: number;
-}
-
-function speciesLabel(pokemon: NonNullable<ChoiceRequest['side']>['pokemon'] extends Array<infer T> | undefined ? T : never, index: number): string {
-  if (!pokemon) return `Pokémon ${index + 1}`;
-  const fromIdent = pokemon.ident?.split(': ')[1];
-  if (fromIdent) return fromIdent;
-  const fromDetails = pokemon.details?.split(',')[0];
-  return fromDetails ?? `Pokémon ${index + 1}`;
-}
-
-/** Opções apresentadas ao jogador, todas derivadas da solicitação do simulador. */
-function optionsFromRequest(request: ChoiceRequest): ChoiceOption[] {
-  if (request.wait === true) return [{ label: 'Passar a vez', choice: 'pass' }];
-
-  const team = request.side?.pokemon ?? [];
-  const benchAlive = team
-    .map((pokemon, index) => ({ pokemon, index }))
-    .filter(
-      ({ pokemon }) =>
-        !pokemon.active &&
-        !(typeof pokemon.condition === 'string' && pokemon.condition.endsWith('fnt')),
-    );
-
-  if (request.teamPreview === true) {
-    const order = team.map((_entry, index) => index + 1).join('');
-    return [{ label: 'Confirmar ordem atual', choice: `team ${order}` }];
-  }
-
-  if (request.forceSwitch !== undefined) {
-    return benchAlive.map(({ pokemon, index }) => ({
-      label: `Trocar para ${speciesLabel(pokemon, index)}`,
-      choice: `switch ${index + 1}`,
-    }));
-  }
-
-  const moves = request.active?.[0]?.moves ?? [];
-  const options: ChoiceOption[] = moves
-    .map((move, index) => ({ move, index }))
-    .filter(({ move }) => move.disabled !== true)
-    .map(({ move, index }) => ({
-      label: move.move ?? `Golpe ${index + 1}`,
-      choice: `move ${index + 1}`,
-    }));
-  for (const { pokemon, index } of benchAlive) {
-    options.push({
-      label: `Trocar para ${speciesLabel(pokemon, index)}`,
-      choice: `switch ${index + 1}`,
-    });
-  }
-  return options;
 }
 
 export function BattlePanel({
@@ -105,13 +45,26 @@ export function BattlePanel({
   const [request, setRequest] = useState<ChoiceRequest | null>(null);
   const [ended, setEnded] = useState<EndedPayload | null>(null);
   const [sending, setSending] = useState(false);
+  const [previewOrder, setPreviewOrder] = useState<number[]>([]);
   const counter = useRef(0);
   const logRef = useRef<HTMLDivElement | null>(null);
   const iPlay = myMemberId === p1Id || myMemberId === p2Id;
 
   useEffect(() => {
-    const onPublic = (payload: { matchId: string; payload?: { line?: string } }) => {
+    const onPublic = (payload: {
+      matchId: string;
+      type: string;
+      payload?: { line?: string; memberId?: string };
+    }) => {
       if (payload.matchId !== matchId) return;
+      if (payload.type === 'decision-timeout') {
+        const who = payload.payload?.memberId ? nameOf(payload.payload.memberId) : 'um jogador';
+        setLines((current) => [
+          ...current.slice(-299),
+          `Decisão automática aplicada para ${who} (tempo esgotado).`,
+        ]);
+        return;
+      }
       const line = payload.payload?.line;
       if (typeof line === 'string' && line.length > 0) {
         setLines((current) => [...current.slice(-299), line]);
@@ -135,12 +88,19 @@ export function BattlePanel({
       socket.off(SERVER_EVENTS.BATTLE_PRIVATE_REQUEST, onPrivate);
       socket.off(SERVER_EVENTS.BATTLE_ENDED, onEndedEvent);
     };
-  }, [socket, matchId, onEnded]);
+  }, [socket, matchId, onEnded, nameOf]);
 
   useEffect(() => {
     const el = logRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [lines]);
+
+  useEffect(() => {
+    if (request?.teamPreview) {
+      const count = request.side?.pokemon?.length ?? 0;
+      setPreviewOrder(Array.from({ length: count }, (_entry, index) => index));
+    }
+  }, [request]);
 
   async function choose(choice: string): Promise<void> {
     counter.current += 1;
@@ -159,7 +119,20 @@ export function BattlePanel({
     setRequest(null);
   }
 
+  function moveInPreview(index: number, delta: number): void {
+    setPreviewOrder((current) => {
+      const next = [...current];
+      const target = index + delta;
+      if (target < 0 || target >= next.length) return current;
+      const tmp = next[index]!;
+      next[index] = next[target]!;
+      next[target] = tmp;
+      return next;
+    });
+  }
+
   const options = request ? optionsFromRequest(request) : [];
+  const previewTeam = request?.teamPreview ? (request.side?.pokemon ?? []) : [];
 
   return (
     <section className="card battle">
@@ -182,7 +155,43 @@ export function BattlePanel({
       ) : request && iPlay ? (
         <div className="battle__choices">
           <p className="battle__prompt">Sua vez de decidir:</p>
-          {options.length === 0 ? (
+          {request.teamPreview ? (
+            <>
+              <ol className="battle__preview">
+                {previewOrder.map((pokemonIndex, position) => (
+                  <li key={pokemonIndex}>
+                    <span>{speciesLabel(previewTeam[pokemonIndex], pokemonIndex)}</span>
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      disabled={sending || position === 0}
+                      onClick={() => moveInPreview(position, -1)}
+                    >
+                      Subir
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      disabled={sending || position === previewOrder.length - 1}
+                      onClick={() => moveInPreview(position, 1)}
+                    >
+                      Descer
+                    </button>
+                  </li>
+                ))}
+              </ol>
+              <button
+                type="button"
+                className="btn btn--primary"
+                disabled={sending || previewOrder.length === 0}
+                onClick={() =>
+                  void choose(`team ${previewOrder.map((index) => index + 1).join('')}`)
+                }
+              >
+                Confirmar ordem
+              </button>
+            </>
+          ) : options.length === 0 ? (
             <p className="muted">Nenhuma opção disponível nesta solicitação.</p>
           ) : (
             <div className="row-actions">

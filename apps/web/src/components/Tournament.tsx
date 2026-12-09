@@ -224,6 +224,20 @@ export function Tournament({
                         ? 'Jogar batalha'
                         : 'Iniciar e assistir'}
                     </button>
+                  ) : match.state === 'IN_PROGRESS' && match.matchId ? (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() =>
+                        setOpen({
+                          dbMatchId: match.matchId!,
+                          p1Id: match.player1Id ?? '',
+                          p2Id: match.player2Id ?? '',
+                        })
+                      }
+                    >
+                      Assistir
+                    </button>
                   ) : null}
                 </li>
               );
