@@ -2,17 +2,49 @@
   display: grid;
   gap: var(--space-4);
 
+  /* Caixa de menu GBA do lote: borda dupla com bevel (estilo Emerald). */
+  &__lot {
+    border: 3px solid var(--color-border-dark);
+    outline: 1px solid var(--color-border-bevel);
+    background:
+      linear-gradient(180deg, var(--color-surface-raised), var(--color-surface));
+    box-shadow:
+      inset 2px 2px 0 rgb(143 179 209 / 45%),
+      inset -2px -2px 0 rgb(0 26 51 / 60%),
+      0 4px 0 rgb(0 0 0 / 45%);
+  }
+
   &__position {
-    margin: 0 0 var(--space-1);
+    margin: 0 0 var(--space-2);
     text-transform: uppercase;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.14em;
     font-size: var(--font-size-sm);
   }
 
+  &__heading {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    flex-wrap: wrap;
+  }
+
+  /* Frame do sprite do lote atual (moldura bevel). */
+  &__sprite {
+    border: 2px solid var(--color-border-dark);
+    border-radius: var(--radius-sm);
+    background: rgb(0 8 20 / 55%);
+    box-shadow:
+      inset 2px 2px 0 rgb(0 26 51 / 80%),
+      inset -2px -2px 0 rgb(143 179 209 / 30%),
+      2px 2px 0 rgb(0 0 0 / 40%);
+  }
+
   &__pokemon {
+    font-family: var(--font-family-display);
     font-size: var(--font-size-hero);
     color: var(--color-accent);
     line-height: 1.1;
+    text-shadow: 3px 3px 0 rgb(0 0 0 / 55%);
   }
 
   &__stats {
@@ -22,12 +54,15 @@
     margin: var(--space-4) 0;
 
     & > div {
-      border: 1px solid var(--color-border);
+      border: 2px solid var(--color-border-dark);
       border-radius: var(--radius-sm);
       background: var(--color-surface-raised);
       padding: var(--space-3);
       display: grid;
       gap: var(--space-1);
+      box-shadow:
+        inset 1px 1px 0 rgb(143 179 209 / 35%),
+        inset -1px -1px 0 rgb(0 26 51 / 55%);
 
       & strong {
         font-size: var(--font-size-lg);
@@ -53,7 +88,6 @@
   &__amount {
     width: 9rem;
     font-size: var(--font-size-lg);
-    font-weight: 700;
   }
 
   &__lead {
@@ -72,10 +106,25 @@
       border-bottom: 1px solid var(--color-border);
     }
 
+    & th {
+      font-family: var(--font-family-display);
+      font-size: var(--font-size-sm);
+    }
+
     & tr.is-me td {
       color: var(--color-accent);
       font-weight: 700;
     }
+  }
+
+  &__member-sprite {
+    border: 1px solid var(--color-border-dark);
+    border-radius: 1px;
+    background: rgb(0 8 20 / 40%);
+  }
+
+  &__species-item {
+    white-space: nowrap;
   }
 
   &__bids {

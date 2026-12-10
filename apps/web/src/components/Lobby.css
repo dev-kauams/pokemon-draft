@@ -22,10 +22,13 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2);
-    border: 1px solid var(--color-border);
+    border: 2px solid var(--color-border-dark);
     border-radius: var(--radius-sm);
     padding: var(--space-2) var(--space-3);
     background: var(--color-surface-raised);
+    box-shadow:
+      inset 1px 1px 0 rgb(143 179 209 / 30%),
+      inset -1px -1px 0 rgb(0 26 51 / 55%);
   }
 
   &__name {

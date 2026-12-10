@@ -19,6 +19,10 @@
     display: grid;
     gap: var(--space-3);
     align-content: start;
+
+    & h2 {
+      font-size: var(--font-size-md);
+    }
   }
 
   &__join {

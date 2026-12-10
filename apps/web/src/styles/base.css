@@ -1,4 +1,5 @@
-/* Base global: layout da casca, botões, inputs e avisos reutilizados. */
+/* Base global: layout da casca, botões, inputs e avisos reutilizados.
+   Estilo GBA: scanlines, bevels e tipografia pixel. */
 
 *,
 *::before,
@@ -17,10 +18,28 @@ body {
   min-height: 100vh;
 }
 
+/* Scanlines de CRT (estilo GBA) sobre toda a tela. */
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background: repeating-linear-gradient(
+    0deg,
+    rgb(0 0 0 / 12%) 0,
+    rgb(0 0 0 / 12%) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  pointer-events: none;
+  z-index: 50;
+}
+
 h1,
 h2,
 h3 {
   margin: 0;
+  font-family: var(--font-family-display);
+  text-shadow: 2px 2px 0 rgb(0 0 0 / 55%);
 }
 
 button {
@@ -42,8 +61,10 @@ button {
   }
 
   &__title {
+    font-family: var(--font-family-display);
     font-size: var(--font-size-xl);
-    letter-spacing: 0.02em;
+    letter-spacing: 0.01em;
+    text-transform: uppercase;
 
     & span {
       color: var(--color-accent);
@@ -62,8 +83,11 @@ button {
 .conn-dot {
   width: 10px;
   height: 10px;
-  border-radius: 50%;
+  border: 2px solid var(--color-border-dark);
   background: var(--color-bad);
+  box-shadow:
+    inset 1px 1px 0 rgb(255 255 255 / 40%),
+    inset -1px -1px 0 rgb(0 0 0 / 40%);
   flex: none;
 
   &--on {
@@ -73,16 +97,28 @@ button {
 
 .btn {
   appearance: none;
-  border: 1px solid var(--color-border);
+  border: 2px solid var(--color-border-dark);
   background: var(--color-surface-raised);
   color: var(--color-text);
   border-radius: var(--radius-sm);
   padding: var(--space-2) var(--space-4);
+  font-family: var(--font-family-ui);
+  letter-spacing: 0.02em;
+  box-shadow:
+    inset 2px 2px 0 var(--color-border-bevel),
+    inset -2px -2px 0 var(--color-border-dark);
   cursor: pointer;
   transition: background var(--transition-fast), border-color var(--transition-fast);
 
   &:hover:not(:disabled) {
     border-color: var(--color-accent);
+    background: var(--color-surface);
+  }
+
+  &:active:not(:disabled) {
+    box-shadow:
+      inset -2px -2px 0 var(--color-border-bevel),
+      inset 2px 2px 0 var(--color-border-dark);
   }
 
   &:disabled {
@@ -92,18 +128,21 @@ button {
 
   &--primary {
     background: var(--color-accent);
-    border-color: var(--color-accent);
+    border-color: var(--color-border-dark);
     color: var(--color-accent-text);
     font-weight: 700;
 
     &:hover:not(:disabled) {
       background: var(--color-accent-hover);
-      border-color: var(--color-accent-hover);
+      border-color: var(--color-border-dark);
     }
   }
 
   &--ghost {
     background: transparent;
+    box-shadow:
+      inset 2px 2px 0 rgb(143 179 209 / 25%),
+      inset -2px -2px 0 rgb(0 26 51 / 35%);
   }
 }
 
@@ -112,61 +151,71 @@ button {
   font: inherit;
   color: var(--color-text);
   background: var(--color-surface);
-  border: 1px solid var(--color-border);
+  border: 2px solid var(--color-border-dark);
   border-radius: var(--radius-sm);
   padding: var(--space-2) var(--space-3);
+  box-shadow:
+    inset 2px 2px 0 rgb(0 26 51 / 70%),
+    inset -2px -2px 0 rgb(143 179 209 / 25%);
 
   &:focus-visible {
     outline: 2px solid var(--color-accent);
-    outline-offset: 1px;
+    outline-offset: 0;
   }
 }
 
 .card {
   background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border: 2px solid var(--color-border-dark);
+  border-radius: var(--radius-sm);
   padding: var(--space-4) var(--space-6);
   box-shadow: var(--shadow-card);
 }
 
 .banner {
-  border-radius: var(--radius-md);
+  border: 2px solid var(--color-border-dark);
+  border-radius: var(--radius-sm);
   padding: var(--space-3) var(--space-4);
   margin-bottom: var(--space-4);
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: var(--space-3);
+  box-shadow:
+    inset 2px 2px 0 rgb(143 179 209 / 30%),
+    inset -2px -2px 0 rgb(0 26 51 / 50%);
 
   &--error {
-    border: 1px solid var(--color-bad);
-    background: rgb(255 107 107 / 12%);
+    border-color: var(--color-bad);
+    background: rgb(255 68 68 / 18%);
   }
 
   &--success {
-    border: 1px solid var(--color-good);
-    background: rgb(61 220 132 / 12%);
+    border-color: var(--color-good);
+    background: rgb(51 204 51 / 16%);
   }
 
   &--info {
-    border: 1px solid var(--color-info);
-    background: rgb(108 178 255 / 12%);
+    border-color: var(--color-info);
+    background: rgb(77 166 255 / 16%);
   }
 }
 
 .badge {
   display: inline-block;
   font-size: var(--font-size-sm);
-  border: 1px solid var(--color-border);
-  border-radius: 999px;
+  border: 2px solid var(--color-border);
+  border-radius: var(--radius-sm);
   padding: 0 var(--space-2);
   color: var(--color-text-muted);
+  box-shadow:
+    inset 1px 1px 0 rgb(143 179 209 / 30%),
+    inset -1px -1px 0 rgb(0 26 51 / 50%);
 
   &--host {
     color: var(--color-accent-text);
     background: var(--color-accent);
-    border-color: var(--color-accent);
+    border-color: var(--color-border-dark);
     font-weight: 700;
   }
 
@@ -181,15 +230,17 @@ button {
 }
 
 .empty {
-  border: 1px dashed var(--color-border);
-  border-radius: var(--radius-md);
+  border: 2px dashed var(--color-border);
+  border-radius: var(--radius-sm);
   padding: var(--space-6);
   text-align: center;
   color: var(--color-text-muted);
 }
 
 .section-title {
-  font-size: var(--font-size-lg);
+  font-family: var(--font-family-display);
+  font-size: var(--font-size-md);
+  letter-spacing: 0.01em;
   margin-bottom: var(--space-3);
 }
 

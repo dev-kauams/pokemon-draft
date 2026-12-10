@@ -15,10 +15,13 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--space-3);
-    border: 1px solid var(--color-border);
+    border: 2px solid var(--color-border-dark);
     border-radius: var(--radius-sm);
     background: var(--color-surface-raised);
     padding: var(--space-3);
+    box-shadow:
+      inset 1px 1px 0 rgb(143 179 209 / 30%),
+      inset -1px -1px 0 rgb(0 26 51 / 55%);
   }
 
   &__winner {
@@ -34,6 +37,11 @@
       text-align: left;
       padding: var(--space-2);
       border-bottom: 1px solid var(--color-border);
+    }
+
+    & th {
+      font-family: var(--font-family-display);
+      font-size: var(--font-size-sm);
     }
 
     & tr.is-me td {

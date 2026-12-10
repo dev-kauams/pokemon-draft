@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CLIENT_EVENTS, type RoomSnapshot } from '@pokemon-draft/shared';
 import type { EmitWithAck } from '../socket.js';
+import { PokemonSprite } from './PokemonSprite.js';
 import './Auction.css';
 
 interface AuctionProps {
@@ -97,8 +98,18 @@ export function Auction({ snapshot, myMemberId, emit, onError }: AuctionProps) {
             <p className="auction__position muted">
               Lote {lot.position} · {snapshot.auction?.lotQueueLength ?? 0} na fila
             </p>
-            <h2 className="auction__pokemon">{lot.pokemonName}</h2>
-            <p className="muted">Espécie-base: {lot.baseSpecies}</p>
+            <div className="auction__heading">
+              <PokemonSprite
+                pokemonId={lot.pokemonId}
+                alt={lot.pokemonName}
+                size={72}
+                className="auction__sprite"
+              />
+              <div>
+                <h2 className="auction__pokemon">{lot.pokemonName}</h2>
+                <p className="muted">Espécie-base: {lot.baseSpecies}</p>
+              </div>
+            </div>
 
             <div className="auction__stats">
               <div>
@@ -189,7 +200,22 @@ export function Auction({ snapshot, myMemberId, emit, onError }: AuctionProps) {
                   {member.acquiredCount}/{snapshot.rules.teamSize}
                 </td>
                 <td className="muted">
-                  {member.acquiredPokemon.map((p) => p.baseSpecies).join(', ') || '—'}
+                  {member.acquiredPokemon.length === 0
+                    ? '—'
+                    : member.acquiredPokemon.flatMap((p, index) => {
+                        const item = (
+                          <span key={p.pokemonId} className="auction__species-item">
+                            <PokemonSprite
+                              pokemonId={p.pokemonId}
+                              alt={p.baseSpecies}
+                              size={22}
+                              className="auction__member-sprite"
+                            />{' '}
+                            {p.baseSpecies}
+                          </span>
+                        );
+                        return index === 0 ? [item] : [', ', item];
+                      })}
                 </td>
               </tr>
             ))}

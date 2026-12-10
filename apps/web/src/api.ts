@@ -1,4 +1,4 @@
-import type { PokemonSet, PresetView, RosterView } from '@pokemon-draft/shared';
+import type { PokemonCatalogDetail, PokemonSet, PresetView, RosterView } from '@pokemon-draft/shared';
 
 /**
  * Base da API: vazia em dev (proxy do Vite) e na mesma origem em produção;
@@ -73,6 +73,20 @@ export async function createManualPreset(
     method: 'POST',
     body: JSON.stringify({ ...(name ? { name } : {}), set }),
   });
+}
+
+/**
+ * Detalhe do catálogo por `pokemonId` (Showdown). Usado para obter o
+ * National Dex Number (`num`) e montar a URL do sprite oficial.
+ * Retorna null quando a espécie não está no catálogo (404) — o sprite é
+ * apenas apresentação; a ausência não bloqueia o fluxo.
+ */
+export async function getPokemonDetail(pokemonId: string): Promise<PokemonCatalogDetail | null> {
+  try {
+    return await request<PokemonCatalogDetail>(`/api/pokemon/${pokemonId}`);
+  } catch {
+    return null;
+  }
 }
 
 export interface StartedMatch {

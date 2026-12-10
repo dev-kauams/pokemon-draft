@@ -1,18 +1,21 @@
-/* Design tokens globais (README §11.3): uma fonte só para cor, espaço e tipo. */
+/* Design tokens globais (README §11.3): uma fonte só para cor, espaço e tipo.
+   Estilo GBA: fundo azul escuro, painéis com bevel, cores saturadas e fontes pixel. */
 :root {
-  --color-bg: #0b1020;
-  --color-bg-grad: #131b36;
-  --color-surface: #141b31;
-  --color-surface-raised: #1c2542;
-  --color-border: #2b3757;
-  --color-text: #eef1ff;
-  --color-text-muted: #9aa6c7;
-  --color-accent: #ffb020;
-  --color-accent-hover: #ffc44d;
-  --color-accent-text: #1a1200;
-  --color-good: #3ddc84;
-  --color-bad: #ff6b6b;
-  --color-info: #6cb2ff;
+  --color-bg: #000814;
+  --color-bg-grad: #001633;
+  --color-surface: #0e2a47;
+  --color-surface-raised: #163d5e;
+  --color-border: #3e6b8f;
+  --color-border-bevel: #8fb3d1;
+  --color-border-dark: #001a33;
+  --color-text: #e0f0ff;
+  --color-text-muted: #7fa7c0;
+  --color-accent: #ffcc00;
+  --color-accent-hover: #ffe04d;
+  --color-accent-text: #000814;
+  --color-good: #33cc33;
+  --color-bad: #ff4444;
+  --color-info: #4da6ff;
 
   --space-1: 0.25rem;
   --space-2: 0.5rem;
@@ -21,19 +24,25 @@
   --space-6: 1.5rem;
   --space-8: 2rem;
 
-  --radius-sm: 6px;
-  --radius-md: 12px;
-  --radius-lg: 20px;
+  --radius-sm: 2px;
+  --radius-md: 4px;
+  --radius-lg: 8px;
 
   --font-size-sm: 0.85rem;
-  --font-size-md: 1rem;
-  --font-size-lg: 1.25rem;
-  --font-size-xl: 1.75rem;
-  --font-size-hero: 2.75rem;
+  --font-size-md: 1.05rem;
+  --font-size-lg: 1.15rem;
+  --font-size-xl: 1.6rem;
+  --font-size-hero: 2rem;
 
-  --font-family: system-ui, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* Fontes pixel estilo GBA, com fallback limpo quando offline. */
+  --font-family-display: 'Press Start 2P', system-ui, sans-serif;
+  --font-family-ui: 'VT323', monospace;
+  --font-family: var(--font-family-ui);
+  --font-mono: 'VT323', monospace;
 
-  --shadow-card: 0 8px 30px rgb(0 0 0 / 35%);
-  --transition-fast: 120ms ease;
+  --shadow-card:
+    inset 2px 2px 0 rgb(143 179 209 / 35%),
+    inset -2px -2px 0 rgb(0 26 51 / 60%),
+    0 4px 0 rgb(0 0 0 / 45%);
+  --transition-fast: 60ms linear;
 }
