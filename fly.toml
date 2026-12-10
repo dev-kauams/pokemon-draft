@@ -1,0 +1,57 @@
+# Fly.io — uma única máquina serve API + frontend (mesma origem).
+# Guia completo: docs/DEPLOY.md
+app = "pokemon-draft"
+# Região mais próxima dos usuários (sa-east = São Paulo). Troque se o público
+# estiver em outra região — e crie o banco Neon na MESMA região.
+primary_region = "sa-east"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "3000"
+  LOG_LEVEL = "info"
+  SHOWDOWN_FORMAT_ID = "gen9nationaldexag"
+  SHOWDOWN_PACKAGE_VERSION = "0.11.11"
+  # WEB_ORIGIN vai como secret (muda por ambiente): URL pública do app, ex.:
+  #   fly secrets set WEB_ORIGIN=https://pokemon-draft.fly.dev
+  # SESSION_COOKIE_SAME_SITE fica no default `lax` (mesma origem): não definir.
+
+[[services]]
+  internal_port = 3000
+  processes = ["app"]
+  force_https = true
+  # Máquina sempre ligada: o leilão e as batalhas são estado em memória do
+  # processo (Socket.IO). NÃO ligar auto-stop com jogadores online.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [services.concurrency]
+    type = "connections"
+    hard_limit = 100
+    soft_limit = 80
+
+  [[services.ports]]
+    port = 80
+    handlers = ["http"]
+
+  [[services.ports]]
+    port = 443
+    handlers = ["tls", "http"]
+
+  [services.http_checks]
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "10s"
+    method = "get"
+    path = "/health"
+    protocol = "http"
+    headers = [
+      ["x-fly-health-check-name", "app"],
+    ]
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"

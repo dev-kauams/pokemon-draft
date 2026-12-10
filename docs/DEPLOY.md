@@ -1,103 +1,180 @@
-# Deploy passo a passo — do banco à Vercel
+# Deploy — guia guiado (Neon + Fly.io)
 
-Arquitetura de produção (duas peças, porque Socket.IO/batalhas são estado de processo):
+> **Arquitetura escolhida:** uma única máquina no **Fly.io** serve a API
+> (Fastify + Socket.IO) **e** o frontend buildado (`apps/web/dist`) na
+> **mesma origem**; o banco é um **PostgreSQL gerenciado no Neon**.
+>
+> Por quê: leilão e batalhas são estado em memória do processo (Socket.IO),
+> então a API precisa de processo longo — não roda em serverless (Vercel).
+> Servir o front na mesma origem elimina CORS e cookie cross-site (`lax`
+> basta), simplificando tudo. A Vercel volta só como opcional no §9
+> (previews por PR).
 
 ```text
-Navegador ──HTTPS──► Vercel (apps/web estático)
-           ──HTTPS/WSS─► API (Fastify + Socket.IO) ──► PostgreSQL gerenciado
+Navegador ──HTTPS/WSS (mesma origem)──► Fly.io:3000 ──► Neon (PostgreSQL 17)
 ```
 
-A API **não** roda na Vercel (serverless sem WebSocket persistente e com a
-batalha em memória). A Vercel hospeda só o frontend; a API roda em qualquer
-host de processo longo (Fly.io, Render, Railway, VPS).
+**Tempo estimado:** ~15 minutos. **Custo:** free tiers (Neon free + Fly
+pay-as-you-go mínimo) bastam para jogar com amigos.
 
-## 1. Banco PostgreSQL gerenciado
+## 0. Pré-requisitos
 
-1. Crie um PostgreSQL 17+ (Neon, Supabase, Railway ou Vercel Postgres).
-2. Guarde a connection string pública (`DATABASE_URL`). O Prisma 7 usa URL
-   comum de Postgres via adapter-pg; não use a URL `prisma+postgres://`.
-3. Rode as migrations a partir da sua máquina (uma vez, e a cada mudança de schema):
+Na sua máquina, uma única vez:
 
-   ```bash
-   cd apps/api
-   DATABASE_URL="postgres://..." pnpm exec prisma migrate deploy
-   ```
+```bash
+# Node 22 (arquivo .nvmrc já define a versão)
+nvm install && nvm use
 
-4. Importe o catálogo (espécies + presets automáticos validados):
+# Dependências do monorepo
+pnpm install --frozen-lockfile
 
-   ```bash
-   DATABASE_URL="postgres://..." pnpm run catalog:import
-   ```
+# flyctl (CLI do Fly.io)
+brew install flyctl        # macOS
+# Windows/Linux: https://fly.io/docs/flyctl/install/
+fly auth login
+```
 
-## 2. API (processo longo)
+E uma conta no [Neon](https://neon.tech) (free tier basta).
 
-1. Escolha o host (ex.: Fly.io/Render/Railway) e aponte o build para a raiz do monorepo:
-   - Build: `pnpm install --frozen-lockfile && pnpm -r build`
-   - Start: `pnpm --filter @pokemon-draft/api start`
-   - Porta: a plataforma injeta `PORT` (a API já lê `env.PORT`).
-2. Configure as variáveis de ambiente:
-   - `NODE_ENV=production`
-   - `DATABASE_URL` (a do passo 1, com `?sslmode=require` se o provedor exigir)
-   - `SESSION_SECRET` e `INVITE_CODE_SECRET` — aleatórios, ≥ 32 caracteres cada,
-     **diferentes** entre si. Nunca reutilizar os de CI/teste.
-   - `WEB_ORIGIN` — origem pública do frontend na Vercel (passo 3), ex.:
-     `https://pokemon-draft.vercel.app`. Sem barra final.
-   - `SESSION_COOKIE_SAME_SITE=none` — **obrigatório** se o frontend ficar em
-     outro domínio que o da API (o `none` força `Secure`, exige HTTPS).
-     Alternativa sem `none`: usar subdomínios do mesmo domínio
-     (`app.seudominio.com` + `api.seudominio.com`) e manter `lax`.
-   - `LOG_LEVEL=info`
-3. Se o host tiver um passo de release/pre-deploy, rode ali também
-   `prisma migrate deploy` (migrations idempotentes).
-4. Valide: `curl https://SUA_API/health` deve responder `{"status":"ok","db":"ok"}`.
-   Opcional: `GET /api/showdown/format` deve mostrar `versionMatches: true`.
+## 1. Banco no Neon
 
-## 3. Frontend na Vercel
+1. Em [console.neon.tech](https://console.neon.tech): **New Project**.
+   - Região: escolha a mais próxima do público (ex.: **sa-east-1 — São Paulo**,
+     a mesma do Fly no passo 3).
+   - PostgreSQL **17**.
+2. Abra o projeto e copie a **connection string pública** (botão
+   *Connect → Pooled connection*). Formato:
+   `postgresql://usuario:senha@ep-xxx.sa-east-1.aws.neon.tech/neondb?sslmode=require`
+3. Salve num cofre de senhas (não commite). Você vai usá-la como `DATABASE_URL`
+   nos próximos passos. ⚠️ Use a URL **poolada** (`-pooler` no host) para a API.
 
-1. Na Vercel: **Add New → Project**, importe este repositório.
-2. Configurações do projeto:
-   - **Root Directory:** `apps/web`
-   - **Framework Preset:** Vite
-   - **Build Command:** `cd ../.. && pnpm install --frozen-lockfile && pnpm --filter @pokemon-draft/shared build && pnpm --filter @pokemon-draft/web build`
-     (o build do web precisa do `packages/shared` compilado; o comando acima
-     sobe pela raiz do workspace).
-   - **Output Directory:** `dist` (relativo a `apps/web`)
-3. Variáveis de ambiente do projeto (Production):
-   - `VITE_API_URL=https://SUA_API` (sem barra final) — é o que faz o
-     frontend deixar de usar o proxy de dev e falar com a API pública
-     (HTTP e Socket.IO/WSS) com cookie cross-site.
-4. Deploy. Anote a URL de produção (`https://....vercel.app` ou domínio customizado).
+## 2. Migrations + catálogo (da sua máquina)
 
-## 4. Fechar o círculo
+O `.env.local` local (gitignored) já pode ser reutilizado — basta trocar a
+`DATABASE_URL` pela do Neon:
 
-1. Volte à API e ajuste `WEB_ORIGIN` para a URL exata do passo 3.4
-   (origem validada no CORS do Socket.IO e nas respostas HTTP).
-2. Se usou domínio customizado na Vercel, use esse domínio (não o `*.vercel.app`).
-3. Redeploy da API se a variável mudou.
+```bash
+cd /caminho/para/pokemon-draft
+export DATABASE_URL="postgresql://...neon.tech/neondb?sslmode=require"
 
-## 5. Smoke test em produção
+# 1) Aplica as 6 migrations
+pnpm --filter @pokemon-draft/api exec prisma migrate deploy
 
-1. Abra a URL da Vercel, crie uma sala (a sessão de convidado é criada sozinha).
+# 2) Importa o catálogo (1517 espécies + presets automáticos validados)
+pnpm --filter @pokemon-draft/api run catalog:import
+```
+
+Saída esperada do passo 2: `"totalCataloged": 1517, "eligible": 1196, "pending": 0`.
+
+> Rode de novo o `migrate deploy` a cada mudança de schema (ele é idempotente).
+> O catálogo só precisa ser reimportado ao trocar de banco ou atualizar o Dex.
+
+## 3. Primeira subida no Fly.io
+
+O repositório já traz `Dockerfile` e `fly.toml` na raiz (imagem única
+API + web). Uma vez só:
+
+```bash
+# Cria o app (o nome precisa ser único globalmente; ajuste se já existir outro)
+fly apps create pokemon-draft
+
+# Segredos de produção (nunca commitar). Gere cada um com:
+#   openssl rand -hex 32
+fly secrets set \
+  DATABASE_URL="postgresql://...neon.tech/neondb?sslmode=require" \
+  SESSION_SECRET="<64 hex chars>" \
+  INVITE_CODE_SECRET="<64 hex chars, DIFERENTE do anterior>" \
+  WEB_ORIGIN="https://pokemon-draft.fly.dev"
+```
+
+> `WEB_ORIGIN` = origem pública exata do app, **sem barra final**. Como API e
+> front são a mesma origem, **não** defina `SESSION_COOKIE_SAME_SITE`
+> (fica no default `lax`).
+
+## 4. Deploy
+
+```bash
+fly deploy
+```
+
+O `fly.toml` já define: região `sa-east`, build via `Dockerfile` da raiz,
+health check em `/health`, HTTPS forçado e máquina **sempre ligada**
+(`min_machines_running = 1`, sem auto-stop — o leilão é estado em memória).
+
+Confirme:
+
+```bash
+curl https://pokemon-draft.fly.dev/health
+# {"status":"ok","db":"ok"}
+
+curl https://pokemon-draft.fly.dev/api/showdown/format
+# versionMatches deve ser true (SHOWDOWN_PACKAGE_VERSION=0.11.11 já vem no fly.toml)
+```
+
+## 5. Smoke test (2 minutos)
+
+1. Abra **https://pokemon-draft.fly.dev** — crie uma sala (a sessão de
+   convidado é criada sozinha).
 2. Abra uma janela anônima, entre com o código, marque pronto nos dois e
    inicie o leilão pelo anfitrião.
-3. Confira no DevTools → Network: chamadas para `SUA_API/api/...` com cookie
-   `pd_session`, e WebSocket `wss://SUA_API/socket.io` conectado.
-4. Sinais de erro comuns:
-   - `connect_error` de origem → `WEB_ORIGIN` divergente da URL da Vercel.
-   - Login/sessão não persiste → `SESSION_COOKIE_SAME_SITE=none` ausente
-     com domínios distintos, ou API em HTTP.
-   - `db: "down"` no `/health` → `DATABASE_URL` errada ou migrations não aplicadas.
+3. Confira DevTools → Network: tudo same-origin (`/api/...` e
+   `wss://pokemon-draft.fly.dev/socket.io`), cookie `pd_session` presente.
+   No leilão, o sprite do Pokémon do lote deve carregar.
 
-## 6. Alternativa de origem única (sem Vercel)
+## 6. Atualizações (deploy contínuo)
 
-A API serve `apps/web/dist` se o diretório existir (ou via `WEB_DIST_PATH`):
-build da web na imagem da API e pronto — mesma origem, cookie `lax`,
-sem `VITE_API_URL`. A Vercel continua recomendada para preview deployments
-por PR; cada preview precisa da própria origem em `WEB_ORIGIN` se for
-apontar para a API real.
+```bash
+# Mudou código? Só isto:
+fly deploy
+```
 
-## 7. CI
+```bash
+# Mudou o schema do Prisma? Antes do deploy:
+export DATABASE_URL="postgresql://...neon.tech/neondb?sslmode=require"
+pnpm --filter @pokemon-draft/api exec prisma migrate deploy
+fly deploy
+```
 
-O workflow `.github/workflows/ci.yml` roda em push/PR: sobe um PostgreSQL 17,
-aplica migrations, e executa `pnpm -r build`, `pnpm -r typecheck` e
-`pnpm -r test` (inclui os testes de integração contra o banco real).
+## 7. Troubleshooting
+
+| Sintoma | Causa provável | Correção |
+|---|---|---|
+| `db: "down"` no `/health` | `DATABASE_URL` errada ou migrations não aplicadas | Confira o segredo e rode o §2 |
+| `connect_error` de origem no Socket.IO | `WEB_ORIGIN` ≠ URL pública | Ajuste o segredo (§3) e `fly deploy` |
+| Sessão não persiste | `SESSION_COOKIE_SAME_SITE` definido à toa | Remova a variável (mesma origem = `lax`) |
+| `versionMatches: false` | `SHOWDOWN_PACKAGE_VERSION` ≠ versão instalada (`0.11.11`) | Ajuste no `fly.toml` |
+| Leilão/batalha “some” após deploy | Nova máquina substitui a antiga | Normal no deploy: avise os jogadores ou faça fora de horário de jogo |
+| Erro de build do Docker | Contexto errado | O build roda da **raiz** do repo (`dockerfile = "Dockerfile"` no `fly.toml`) |
+
+Logs e diagnóstico:
+
+```bash
+fly logs                    # logs da API em produção
+fly status                  # saúde das máquinas
+fly ssh console             # shell na máquina (cuidado)
+```
+
+## 8. Alternativa: frontend na Vercel (previews por PR)
+
+Só vale a pena se você quiser preview deployments por pull request. Nesse
+caso o front vai para outro domínio e o cookie precisa ser cross-site:
+
+1. Na Vercel: **Add New → Project**, importe o repo.
+   - **Root Directory:** `apps/web` · **Framework:** Vite
+   - **Build Command:** `cd ../.. && pnpm install --frozen-lockfile && pnpm --filter @pokemon-draft/shared build && pnpm --filter @pokemon-draft/web build`
+   - **Output Directory:** `dist`
+   - Variável (Production): `VITE_API_URL=https://pokemon-draft.fly.dev`
+2. Na API (Fly), troque os segredos:
+   ```bash
+   fly secrets set WEB_ORIGIN="https://SEU-APP.vercel.app" SESSION_COOKIE_SAME_SITE=none
+   fly deploy
+   ```
+   (`none` exige HTTPS dos dois lados; a origem do Socket.IO valida só
+   `WEB_ORIGIN` — um preview a cada PR exigiria a própria origem, por isso
+   esta opção fica como alternativa, não o caminho padrão.)
+
+## 9. CI
+
+O workflow `.github/workflows/ci.yml` roda em push/PR: PostgreSQL 17 real,
+`prisma migrate deploy`, `pnpm -r build`, `pnpm -r typecheck` e `pnpm -r test`
+(integração contra o banco). Mantenha verde antes de cada `fly deploy`.
