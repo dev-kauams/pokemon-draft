@@ -18,7 +18,47 @@ export interface ChoiceOption {
   choice: string;
 }
 
-type SidePokemon = NonNullable<NonNullable<ChoiceRequest['side']>['pokemon']>[number];
+export type SidePokemon = NonNullable<NonNullable<ChoiceRequest['side']>['pokemon']>[number];
+
+export interface PokemonCondition {
+  hpPercent: number | null;
+  label: string;
+  fainted: boolean;
+}
+
+/** Condição estruturada enviada pelo `request` privado (não pelo log público). */
+export function conditionOf(pokemon: SidePokemon): PokemonCondition {
+  const condition = pokemon.condition ?? '';
+  // Formatos: "75/100", "75/100 par", "0 fnt", "100/100 slp"
+  const hpMatch = condition.match(/^(\d+)\/(\d+)/);
+  const faintedMatch = condition.match(/^(\d+)\s+fnt$/);
+  let hpPercent: number | null = null;
+  if (hpMatch) {
+    hpPercent = Math.max(0, Math.min(100, (Number(hpMatch[1]) / Number(hpMatch[2])) * 100));
+  } else if (faintedMatch) {
+    hpPercent = 0;
+  }
+  return {
+    hpPercent,
+    label: condition || 'Condição não informada',
+    fainted: condition.endsWith('fnt') || hpPercent === 0,
+  };
+}
+
+export type BattleStatusCode = 'par' | 'brn' | 'psn' | 'tox' | 'slp' | 'frz' | null;
+
+/** Código de status estruturado vindo de `pokemon.condition` (ex.: "75/100 par"). */
+export function statusOf(pokemon: SidePokemon): BattleStatusCode {
+  const condition = pokemon.condition?.trim().toLowerCase() ?? '';
+  const match = condition.match(/\b(par|brn|psn|tox|slp|frz)\b/);
+  return match ? (match[1] as BattleStatusCode) : null;
+}
+
+/** Id da espécie para o sprite, derivado de `details` estruturado do simulador. */
+export function speciesId(pokemon: SidePokemon): string | null {
+  const species = pokemon.details?.split(',')[0]?.trim();
+  return species ? species.toLowerCase().replace(/[^a-z0-9]+/g, '') : null;
+}
 
 export function speciesLabel(pokemon: SidePokemon | undefined, index: number): string {
   if (!pokemon) return `Pokémon ${index + 1}`;

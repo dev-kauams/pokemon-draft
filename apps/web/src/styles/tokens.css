@@ -1,48 +1,107 @@
-/* Design tokens globais (README §11.3): uma fonte só para cor, espaço e tipo.
-   Estilo GBA: fundo azul escuro, painéis com bevel, cores saturadas e fontes pixel. */
-:root {
-  --color-bg: #000814;
-  --color-bg-grad: #001633;
-  --color-surface: #0e2a47;
-  --color-surface-raised: #163d5e;
-  --color-border: #3e6b8f;
-  --color-border-bevel: #8fb3d1;
-  --color-border-dark: #001a33;
-  --color-text: #e0f0ff;
-  --color-text-muted: #7fa7c0;
-  --color-accent: #ffcc00;
-  --color-accent-hover: #ffe04d;
-  --color-accent-text: #000814;
-  --color-good: #33cc33;
-  --color-bad: #ff4444;
-  --color-info: #4da6ff;
+/* ── Pokémon Draft Arena · Design Tokens ──────────────────────────────
+   Fonte única de cor, espaço, tipo e elevação.
+   Estética: arena competitiva noturna com acento dourado estratégico. */
 
+:root {
+  /* ── Cores base ── */
+  --color-bg: #070d18;
+  --color-bg-subtle: #0b1626;
+  --color-bg-elevated: #0e1b2f;
+  --color-surface: #101f33;
+  --color-surface-raised: #162a43;
+  --color-surface-overlay: #1c3350;
+  --color-border: #263b55;
+  --color-border-subtle: #1a2d47;
+  --color-border-hover: #3a5580;
+
+  /* ── Acentos ── */
+  --color-accent: #ffcc00;
+  --color-accent-hover: #ffd633;
+  --color-accent-dim: rgb(255 204 0 / 12%);
+  --color-accent-text: #070d18;
+  --color-info: #4da3ff;
+  --color-info-dim: rgb(77 163 255 / 12%);
+  --color-good: #35c98a;
+  --color-good-dim: rgb(53 201 138 / 12%);
+  --color-warn: #f5b942;
+  --color-warn-dim: rgb(245 185 66 / 14%);
+  --color-bad: #f05d65;
+  --color-bad-dim: rgb(240 93 101 / 12%);
+
+  /* ── Texto ── */
+  --color-text: #f1f5fa;
+  --color-text-muted: #91a2b7;
+  --color-text-dim: #647992;
+
+  /* ── Tipografia ── */
+  --font-display: 'Press Start 2P', system-ui, sans-serif;
+  --font-ui: 'Space Grotesk', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', 'SFMono-Regular', monospace;
+  --font-family: var(--font-ui);
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.9375rem;
+  --text-lg: 1.125rem;
+  --text-xl: 1.375rem;
+  --text-2xl: 1.75rem;
+  --text-hero: 2.25rem;
+
+  /* ── Espaçamento ── */
   --space-1: 0.25rem;
   --space-2: 0.5rem;
   --space-3: 0.75rem;
   --space-4: 1rem;
+  --space-5: 1.25rem;
   --space-6: 1.5rem;
   --space-8: 2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
 
-  --radius-sm: 2px;
-  --radius-md: 4px;
-  --radius-lg: 8px;
+  /* ── Raios ── */
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-full: 9999px;
 
-  --font-size-sm: 0.85rem;
-  --font-size-md: 1.05rem;
-  --font-size-lg: 1.15rem;
-  --font-size-xl: 1.6rem;
-  --font-size-hero: 2rem;
+  /* ── Sombras / elevação ── */
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 30%);
+  --shadow-md: 0 4px 12px rgb(0 0 0 / 35%);
+  --shadow-lg: 0 8px 24px rgb(0 0 0 / 45%);
+  --shadow-glow-accent: 0 0 20px rgb(255 204 0 / 15%);
 
-  /* Fontes pixel estilo GBA, com fallback limpo quando offline. */
-  --font-family-display: 'Press Start 2P', system-ui, sans-serif;
-  --font-family-ui: 'VT323', monospace;
-  --font-family: var(--font-family-ui);
-  --font-mono: 'VT323', monospace;
+  /* ── Transições ── */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --transition-fast: 120ms var(--ease-out);
+  --transition-normal: 200ms var(--ease-out);
 
-  --shadow-card:
-    inset 2px 2px 0 rgb(143 179 209 / 35%),
-    inset -2px -2px 0 rgb(0 26 51 / 60%),
-    0 4px 0 rgb(0 0 0 / 45%);
-  --transition-fast: 60ms linear;
+  /* ── Z-index ── */
+  --z-toast: 100;
+  --z-modal: 90;
+  --z-header: 10;
+
+  /* ── Breakpoints (usados em media queries) ── */
+  /* sm: 640px, md: 768px, lg: 1024px, xl: 1280px */
+}
+
+/* ── Tipos de Pokémon ── */
+:root {
+  --type-normal: #a8a878;
+  --type-fire: #f08030;
+  --type-water: #6890f0;
+  --type-electric: #f8d030;
+  --type-grass: #78c850;
+  --type-ice: #98d8d8;
+  --type-fighting: #c03028;
+  --type-poison: #a040a0;
+  --type-ground: #e0c068;
+  --type-flying: #a890f0;
+  --type-psychic: #f85888;
+  --type-bug: #a8b820;
+  --type-rock: #b8a038;
+  --type-ghost: #705898;
+  --type-dragon: #7038f8;
+  --type-dark: #705848;
+  --type-steel: #b8b8d0;
+  --type-fairy: #ee99ac;
 }

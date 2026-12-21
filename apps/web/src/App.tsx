@@ -4,6 +4,17 @@ import {
   SERVER_EVENTS,
   type RoomSnapshot,
 } from '@pokemon-draft/shared';
+import {
+  Gavel,
+  ListChecks,
+  Plus,
+  SignIn,
+  SignOut,
+  Trophy,
+  WifiHigh,
+  WifiSlash,
+  X,
+} from '@phosphor-icons/react';
 import type { Socket } from 'socket.io-client';
 import { createRoom, ensureSession, joinRoom } from './api.js';
 import { connectRoomSocket, emitWithAck, type EmitWithAck } from './socket.js';
@@ -18,6 +29,18 @@ import './App.css';
 const STORAGE_ROOM = 'pd_roomId';
 const STORAGE_MEMBER = 'pd_memberId';
 
+/** Sprites decorativos Gen 3/4 exibidos no showcase da Home (PokeAPI/sprites). */
+const HERO_SHOWCASE: ReadonlyArray<{ num: number; name: string }> = [
+  { num: 6, name: 'Charizard' },
+  { num: 94, name: 'Gengar' },
+  { num: 248, name: 'Tyranitar' },
+  { num: 376, name: 'Metagross' },
+  { num: 445, name: 'Garchomp' },
+  { num: 448, name: 'Lucario' },
+];
+
+const HERO_SPRITE_BASE = 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon';
+
 export default function App() {
   const socketRef = useRef<Socket | null>(null);
   const roomIdRef = useRef<string | null>(localStorage.getItem(STORAGE_ROOM));
@@ -28,7 +51,7 @@ export default function App() {
   const [connected, setConnected] = useState(false);
   const [connectedMap, setConnectedMap] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busyAction, setBusyAction] = useState<'create' | 'join' | null>(null);
   const [code, setCode] = useState('');
   const [booted, setBooted] = useState(false);
 
@@ -47,7 +70,6 @@ export default function App() {
       return;
     }
     setSnapshot(ack.data);
-    // Reconexão: o membro salvo pode ser meu; sem ele, o anfitrião é o primeiro.
     const saved = localStorage.getItem(STORAGE_MEMBER);
     const mine =
       (saved && ack.data.members.some((member) => member.id === saved) ? saved : null) ??
@@ -95,8 +117,6 @@ export default function App() {
           }
         },
       );
-      // Configure/start do torneio e o fim da batalha não emitem snapshot:
-      // recarrega via `room:join` (idempotente) para a sala inteira convergir.
       const refresh = () => {
         const roomId = roomIdRef.current;
         if (roomId) void joinCurrentRoom(roomId, socket);
@@ -133,29 +153,28 @@ export default function App() {
   }
 
   async function handleCreate(): Promise<void> {
-    setBusy(true);
+    setBusyAction('create');
     try {
       const created = await createRoom();
       enterRoom(created.room.id, '');
-      // O membro criador é o anfitrião (primeiro da sala); o snapshot confirma.
       setMyMemberId('');
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : 'Falha ao criar a sala.');
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   }
 
   async function handleJoin(event: React.FormEvent): Promise<void> {
     event.preventDefault();
-    setBusy(true);
+    setBusyAction('join');
     try {
       const joined = await joinRoom(code);
       enterRoom(joined.room.id, joined.memberId);
     } catch (caught) {
       onError(caught instanceof Error ? caught.message : 'Falha ao entrar na sala.');
     } finally {
-      setBusy(false);
+      setBusyAction(null);
     }
   }
 
@@ -163,7 +182,6 @@ export default function App() {
     roomIdRef.current = null;
     localStorage.removeItem(STORAGE_ROOM);
     localStorage.removeItem(STORAGE_MEMBER);
-    // Recarrega para reconstruir o socket sem handlers da sala anterior.
     window.location.reload();
   }
 
@@ -173,7 +191,6 @@ export default function App() {
     if (socket && roomId) void joinCurrentRoom(roomId, socket);
   }, [joinCurrentRoom]);
 
-  // Removido pelo anfitrião (ou sala recriada): meu membro some do snapshot.
   useEffect(() => {
     if (!snapshot || !myMemberId) return;
     if (snapshot.state === 'CANCELLED') return;
@@ -187,120 +204,229 @@ export default function App() {
     }
   }, [snapshot, myMemberId, onError]);
 
+  const busy = busyAction !== null;
+
   return (
     <div className="app">
+      <a href="#main-content" className="skip-link">
+        Pular para o conteúdo principal
+      </a>
+
       <header className="app__header">
-        <h1 className="app__title">
-          Pokémon <span>Draft</span>
-        </h1>
+        <div className="app__brand">
+          <div className="app__brand-mark" aria-hidden="true">P</div>
+          <span className="app__title" translate="no">
+            Pokémon <span>Draft</span>
+          </span>
+          <span className="app__edition" translate="no">ARENA</span>
+        </div>
         <div className="app__status">
-          <span className={`conn-dot${connected ? ' conn-dot--on' : ''}`} aria-hidden="true" />
-          <span>{connected ? 'Conectado' : booted ? 'Desconectado — tentando reconectar…' : 'Conectando…'}</span>
+          <span className="app__connection" aria-live="polite">
+            {connected ? (
+              <WifiHigh size={16} weight="fill" aria-hidden="true" />
+            ) : (
+              <WifiSlash size={16} weight="fill" aria-hidden="true" />
+            )}
+            <span className={`conn-dot${connected ? ' conn-dot--on' : ''}`} aria-hidden="true" />
+            <span>
+              {connected
+                ? 'Conectado'
+                : booted
+                  ? 'Desconectado — reconectando…'
+                  : 'Conectando…'}
+            </span>
+          </span>
           {snapshot ? (
-            <button type="button" className="btn btn--ghost" onClick={leaveRoom}>
+            <button type="button" className="btn btn--ghost btn--small" onClick={leaveRoom}>
+              <SignOut size={14} weight="bold" aria-hidden="true" />
               Sair da sala
             </button>
           ) : null}
         </div>
       </header>
 
+      <div className="app__content" id="main-content" tabIndex={-1}>
+        {!snapshot ? (
+          <main className="home">
+            <section className="home__hero">
+              <div className="home__hero-copy">
+                <h1 className="home__hero-title">
+                  Pokémon <span>Draft</span> Arena
+                </h1>
+                <p className="home__hero-subtitle">
+                  Crie uma sala privada, dispute seis Pokémon em leilão ao vivo contra amigos e
+                  decida o campeão em batalhas Singles 6v6 no Pokémon Showdown.
+                </p>
+
+                <div className="home__actions">
+                  <button
+                    type="button"
+                    className="btn btn--primary btn--large"
+                    disabled={busy || !booted}
+                    onClick={() => void handleCreate()}
+                  >
+                    <Plus size={18} weight="bold" aria-hidden="true" />
+                    {busyAction === 'create' ? 'Criando sala…' : 'Criar sala'}
+                  </button>
+
+                  <form className="home__join-form" onSubmit={(event) => void handleJoin(event)}>
+                    <label htmlFor="home-room-code" className="visually-hidden">
+                      Código de convite da sala
+                    </label>
+                    <input
+                      id="home-room-code"
+                      name="roomCode"
+                      className="input home__join-input"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={code}
+                      maxLength={16}
+                      required
+                      placeholder="Ex.: AB12CD…"
+                      onChange={(event) => setCode(event.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="btn btn--secondary btn--large"
+                      disabled={busy || !booted}
+                    >
+                      <SignIn size={18} weight="bold" aria-hidden="true" />
+                      {busyAction === 'join' ? 'Entrando…' : 'Entrar'}
+                    </button>
+                  </form>
+                </div>
+
+                {!booted ? (
+                  <p className="muted loading home__status-note">Preparando sua sessão de convidado…</p>
+                ) : null}
+                {roomIdRef.current ? (
+                  <p className="muted loading home__status-note">Reconectando à sua sala anterior…</p>
+                ) : null}
+              </div>
+
+              <div className="home__showcase" aria-hidden="true">
+                <div className="home__showcase-grid">
+                  {HERO_SHOWCASE.map((mon) => (
+                    <div key={mon.num} className="home__showcase-slot">
+                      <img
+                        src={`${HERO_SPRITE_BASE}/${mon.num}.png`}
+                        alt=""
+                        width={76}
+                        height={76}
+                        loading="eager"
+                        decoding="async"
+                        draggable={false}
+                        onError={(event) => {
+                          event.currentTarget.style.visibility = 'hidden';
+                        }}
+                      />
+                      <span className="mono">{mon.name}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+
+            <section className="home__steps" aria-labelledby="home-steps-title">
+              <h2 id="home-steps-title" className="visually-hidden">Como funciona o draft</h2>
+              <article className="home__step">
+                <Gavel size={24} weight="duotone" aria-hidden="true" />
+                <div>
+                  <span className="home__step-number mono">1. Leilão</span>
+                  <h3>Dispute cada espécie</h3>
+                  <p>Gerencie seu saldo para conquistar seis Pokémon sem ficar sem reserva para fechar a equipe.</p>
+                </div>
+              </article>
+              <article className="home__step">
+                <ListChecks size={24} weight="duotone" aria-hidden="true" />
+                <div>
+                  <span className="home__step-number mono">2. Equipe</span>
+                  <h3>Configure seus presets</h3>
+                  <p>Escolha conjuntos competitivos ou crie presets manuais validados pelo simulador.</p>
+                </div>
+              </article>
+              <article className="home__step">
+                <Trophy size={24} weight="duotone" aria-hidden="true" />
+                <div>
+                  <span className="home__step-number mono">3. Campeonato</span>
+                  <h3>Decida o campeão</h3>
+                  <p>Enfrente os amigos em eliminatória ou pontos corridos com integração ao Showdown.</p>
+                </div>
+              </article>
+            </section>
+          </main>
+        ) : myMemberId === null || myMemberId === '' ? (
+          <main className="empty">
+            <span className="loading">Entrando na sala…</span>
+          </main>
+        ) : (
+          <main>
+            {snapshot.state === 'LOBBY' ? (
+              <Lobby
+                snapshot={snapshot}
+                myMemberId={myMemberId}
+                connected={connectedMap}
+                emit={emit}
+                onError={onError}
+              />
+            ) : null}
+            {snapshot.state === 'AUCTION' || snapshot.state === 'PAUSED' ? (
+              <Auction snapshot={snapshot} myMemberId={myMemberId} emit={emit} onError={onError} />
+            ) : null}
+            {snapshot.state === 'TEAM_BUILD' ? (
+              <>
+                <TeamBuilder
+                  snapshot={snapshot}
+                  myMemberId={myMemberId}
+                  emit={emit}
+                  onError={onError}
+                />
+                <TournamentPrep snapshot={snapshot} myMemberId={myMemberId} emit={emit} onError={onError} />
+              </>
+            ) : null}
+            {snapshot.state === 'TOURNAMENT' || snapshot.state === 'COMPLETED' ? (
+              socketRef.current ? (
+                <Tournament
+                  snapshot={snapshot}
+                  myMemberId={myMemberId}
+                  socket={socketRef.current}
+                  emit={emit}
+                  onError={onError}
+                  onRefresh={refresh}
+                />
+              ) : null
+            ) : null}
+            {snapshot.state === 'CANCELLED' ? (
+              <div className="empty">Esta sala foi cancelada.</div>
+            ) : null}
+          </main>
+        )}
+      </div>
+
+      <footer className="app__footer">
+        <p>
+          Pokémon e seus sprites são propriedade intelectual de seus respectivos titulares
+          (Nintendo, Creatures Inc., GAME FREAK Inc. e The Pokémon Company). Os sprites
+          exibidos via PokeAPI/sprites não possuem licença comercial.
+        </p>
+        <span className="mono" translate="no">Pokémon Draft Arena</span>
+      </footer>
+
       {error ? (
-        <div className="banner banner--error" role="alert">
-          <span>{error}</span>
-          <button type="button" className="btn btn--ghost" onClick={() => setError(null)}>
-            Fechar
-          </button>
+        <div className="toast-region" aria-live="polite">
+          <div className="toast toast--error" role="alert">
+            <span>{error}</span>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={() => setError(null)}
+              aria-label="Fechar aviso de erro"
+            >
+              <X size={14} weight="bold" aria-hidden="true" />
+            </button>
+          </div>
         </div>
       ) : null}
-
-      {!snapshot ? (
-        <main className="home">
-          <p className="home__intro">
-            Monte seu time de Pokémon em um leilão contra amigos: adquira seis espécies,
-            confirme os conjuntos e decida o campeão no campeonato.
-          </p>
-          <div className="home__cards">
-            <section className="card home__card">
-              <h2>Nova sala</h2>
-              <p className="muted">Você entra como anfitrião e recebe o código de convite.</p>
-              <button
-                type="button"
-                className="btn btn--primary"
-                disabled={busy || !booted}
-                onClick={() => void handleCreate()}
-              >
-                Criar sala
-              </button>
-            </section>
-            <section className="card home__card">
-              <h2>Entrar em sala</h2>
-              <form className="home__join" onSubmit={(event) => void handleJoin(event)}>
-                <label>
-                  Código de convite
-                  <input
-                    className="input"
-                    value={code}
-                    maxLength={16}
-                    required
-                    placeholder="Ex.: AB3K9Q"
-                    onChange={(event) => setCode(event.target.value)}
-                  />
-                </label>
-                <button type="submit" className="btn btn--primary" disabled={busy || !booted}>
-                  Entrar
-                </button>
-              </form>
-            </section>
-          </div>
-          {!booted ? <p className="muted">Preparando sua sessão de convidado…</p> : null}
-          {roomIdRef.current ? (
-            <p className="muted">Reconectando à sua sala anterior…</p>
-          ) : null}
-        </main>
-      ) : myMemberId === null || myMemberId === '' ? (
-        <main className="empty">Entrando na sala…</main>
-      ) : (
-        <main>
-          {snapshot.state === 'LOBBY' ? (
-            <Lobby
-              snapshot={snapshot}
-              myMemberId={myMemberId}
-              connected={connectedMap}
-              emit={emit}
-              onError={onError}
-            />
-          ) : null}
-          {snapshot.state === 'AUCTION' || snapshot.state === 'PAUSED' ? (
-            <Auction snapshot={snapshot} myMemberId={myMemberId} emit={emit} onError={onError} />
-          ) : null}
-          {snapshot.state === 'TEAM_BUILD' ? (
-            <>
-              <TeamBuilder
-                snapshot={snapshot}
-                myMemberId={myMemberId}
-                emit={emit}
-                onError={onError}
-              />
-              <TournamentPrep snapshot={snapshot} myMemberId={myMemberId} emit={emit} onError={onError} />
-            </>
-          ) : null}
-          {snapshot.state === 'TOURNAMENT' || snapshot.state === 'COMPLETED' ? (
-            socketRef.current ? (
-              <Tournament
-                snapshot={snapshot}
-                myMemberId={myMemberId}
-                socket={socketRef.current}
-                emit={emit}
-                onError={onError}
-                onRefresh={refresh}
-              />
-            ) : null
-          ) : null}
-          {snapshot.state === 'CANCELLED' ? (
-            <div className="empty">Esta sala foi cancelada.</div>
-          ) : null}
-        </main>
-      )}
     </div>
   );
 }

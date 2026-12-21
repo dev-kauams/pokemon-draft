@@ -1,8 +1,9 @@
-/* Sprite de Pokémon: pixelado, preservando a aparência GBA. */
+/* Sprite Pokémon: pixelado, proporção preservada e carregamento não bloqueante. */
 .sprite {
   display: inline-block;
+  flex: none;
+  object-fit: contain;
   image-rendering: pixelated;
-  image-rendering: crisp-edges;
   vertical-align: middle;
   user-select: none;
 }
@@ -11,12 +12,10 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 2px solid var(--color-border-dark);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-raised);
-  color: var(--color-text-muted);
-  font-family: var(--font-family-display);
-  box-shadow:
-    inset 1px 1px 0 rgb(143 179 209 / 35%),
-    inset -1px -1px 0 rgb(0 26 51 / 60%);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  color: var(--color-text-dim);
+  background: var(--color-bg-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
 }

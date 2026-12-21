@@ -1,31 +1,20 @@
 import { useEffect, useState } from 'react';
-import { getPokemonDetail } from '../api.js';
+import { getCachedPokemonDetail } from '../pokemonCatalog.js';
 import './PokemonSprite.css';
 
 /**
- * Sprite oficial do Pokémon a partir do National Dex Number (`num`) do
- * catálogo. Fonte: repositório PokeAPI/sprites (sprites de frente dos jogos).
- * O `num` vem do catálogo (Dex do Showdown) — nenhuma tabela manual no frontend.
- *
- * A imagem é renderizada com `image-rendering: pixelated` (CSS), mantém a
- * aparência pixel do GBA. Se não houver `num` ou a imagem falhar, renderiza
- * um placeholder com "?" (nunca bloqueia o conteúdo textual).
+ * Sprite oficial pelo National Dex Number (`num`) do catálogo do Showdown.
+ * Fonte: PokeAPI/sprites (sprites de frente dos jogos), sob direitos dos
+ * respectivos titulares — disponibilidade pública não é licença comercial.
+ * Sem `num`, ou se a imagem falhar, o placeholder não bloqueia o conteúdo.
  */
 const SPRITE_BASE = 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon';
 
-const spriteUrlCache = new Map<string, Promise<string | null>>();
-
 function resolveSpriteUrl(pokemonId: string): Promise<string | null> {
-  const cached = spriteUrlCache.get(pokemonId);
-  if (cached) return cached;
-  const promise = (async (): Promise<string | null> => {
-    const detail = await getPokemonDetail(pokemonId);
+  return getCachedPokemonDetail(pokemonId).then((detail) => {
     const num = detail?.num ?? null;
-    if (!num || num <= 0) return null;
-    return `${SPRITE_BASE}/${num}.png`;
-  })();
-  spriteUrlCache.set(pokemonId, promise);
-  return promise;
+    return num && num > 0 ? `${SPRITE_BASE}/${num}.png` : null;
+  });
 }
 
 interface PokemonSpriteProps {
@@ -79,6 +68,7 @@ export function PokemonSprite({ pokemonId, alt, size = 48, className }: PokemonS
       height={size}
       style={{ width: size, height: size }}
       draggable={false}
+      loading="lazy"
       onError={() => setFailed(true)}
     />
   );

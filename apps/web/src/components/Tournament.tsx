@@ -4,10 +4,19 @@ import {
   type RoomSnapshot,
   type TournamentFormat,
 } from '@pokemon-draft/shared';
+import {
+  Crown,
+  Eye,
+  GearSix,
+  Play,
+  Sword,
+  Trophy,
+} from '@phosphor-icons/react';
 import { startMatch } from '../api.js';
 import type { EmitWithAck } from '../socket.js';
 import type { Socket } from 'socket.io-client';
 import { BattlePanel } from './BattlePanel.js';
+import { Results } from './Results.js';
 import './Tournament.css';
 
 interface TournamentProps {
@@ -33,13 +42,29 @@ const MATCH_STATE_LABEL: Record<string, string> = {
   CANCELLED: 'Cancelada',
 };
 
+const MATCH_STATE_BADGE: Record<string, string> = {
+  PENDING: 'badge',
+  READY: 'badge badge--accent',
+  IN_PROGRESS: 'badge badge--info',
+  COMPLETED: 'badge badge--success',
+  INTERRUPTED: 'badge badge--danger',
+  CANCELLED: 'badge',
+};
+
 interface OpenBattle {
   dbMatchId: string;
   p1Id: string;
   p2Id: string;
 }
 
-/** Preparação do campeonato: formato + início (anfitrião). Fica na tela de equipes. */
+function roundTitle(format: TournamentFormat, roundNumber: number, totalRounds: number, matchCount: number): string {
+  if (format === 'ELIMINATION') {
+    if (roundNumber === totalRounds && totalRounds > 1) return 'Final';
+    if (roundNumber === totalRounds - 1 && matchCount === 2) return 'Semifinal';
+  }
+  return `Rodada ${roundNumber}`;
+}
+
 export function TournamentPrep({
   snapshot,
   myMemberId,
@@ -77,18 +102,27 @@ export function TournamentPrep({
 
   return (
     <section className="card tournament-prep">
-      <h2 className="section-title">Campeonato</h2>
+      <div className="tournament-prep__head">
+        <h2 className="section-title">
+          <Trophy size={18} weight="duotone" aria-hidden="true" />
+          Campeonato
+        </h2>
+        <span className="badge mono">
+          {confirmedCount}/{snapshot.members.length} equipes prontas
+        </span>
+      </div>
       {started ? (
         <p className="muted">
-          Formato: {FORMAT_LABEL[tournament.format]} · estado: {tournament.state}
+          Formato: {FORMAT_LABEL[tournament.format]} — estado: {tournament.state}
         </p>
       ) : me?.isHost ? (
         <>
-          <div className="row-actions">
-            <label>
-              Formato{' '}
+          <div className="tournament-prep__controls">
+            <label className="field">
+              <span className="field__label">Formato</span>
               <select
                 className="select"
+                name="tournamentFormat"
                 value={format}
                 disabled={busy || tournament !== null}
                 onChange={(event) => setFormat(event.target.value as TournamentFormat)}
@@ -103,7 +137,8 @@ export function TournamentPrep({
               disabled={busy || tournament !== null}
               onClick={() => void configure()}
             >
-              {tournament ? `Formato: ${FORMAT_LABEL[tournament.format]}` : 'Configurar formato'}
+              <GearSix size={16} weight="bold" aria-hidden="true" />
+              {tournament ? `Definido: ${FORMAT_LABEL[tournament.format]}` : 'Configurar formato'}
             </button>
             <button
               type="button"
@@ -111,12 +146,12 @@ export function TournamentPrep({
               disabled={busy || !canStart}
               onClick={() => void start()}
             >
-              Iniciar campeonato
+              <Play size={16} weight="fill" aria-hidden="true" />
+              {busy ? 'Iniciando…' : 'Iniciar campeonato'}
             </button>
           </div>
-          <p className="muted">
-            Equipes confirmadas: {confirmedCount}/{snapshot.members.length}. O início exige
-            todas as equipes confirmadas.
+          <p className="tournament-prep__hint muted">
+            O início exige todas as equipes confirmadas.
           </p>
         </>
       ) : (
@@ -164,13 +199,26 @@ export function Tournament({
     );
   }
 
+  const isElimination = tournament.format === 'ELIMINATION';
+
   return (
     <div className="tournament">
-      {tournament.championId ? (
-        <div className="banner banner--success" role="status">
-          <strong>Campeão: {nameOf(tournament.championId)}</strong>
-        </div>
-      ) : null}
+      {!tournament.championId ? (
+        <header className="tournament__header">
+          <div>
+            <h1 className="tournament__title">Campeonato</h1>
+            <p className="muted">
+              Formato {FORMAT_LABEL[tournament.format]} — acompanhe os confrontos e dispute as partidas.
+            </p>
+          </div>
+          <span className="badge badge--accent">
+            <Trophy size={12} weight="fill" aria-hidden="true" />
+            {FORMAT_LABEL[tournament.format]}
+          </span>
+        </header>
+      ) : (
+        <Results snapshot={snapshot} myMemberId={myMemberId} />
+      )}
 
       {open ? (
         <BattlePanel
@@ -188,89 +236,113 @@ export function Tournament({
         />
       ) : null}
 
-      {tournament.bracket.map((round) => (
-        <section key={round.round} className="card">
-          <h2 className="section-title">
-            {tournament.format === 'ELIMINATION'
-              ? round.round === tournament.bracket.length &&
-                tournament.bracket.length > 1
-                ? 'Final'
-                : `Rodada ${round.round}`
-              : `Rodada ${round.round}`}
-          </h2>
-          <ul className="tournament__matches">
-            {round.matches.map((match) => {
-              const startable =
-                match.state === 'READY' && match.player1Id !== null && match.player2Id !== null;
-              return (
-                <li key={match.id} className="tournament__match">
-                  <span>{nameOf(match.player1Id)}</span>
-                  <span className="muted">vs</span>
-                  <span>{nameOf(match.player2Id)}</span>
-                  <span className="badge">{MATCH_STATE_LABEL[match.state] ?? match.state}</span>
-                  {match.winnerId ? (
-                    <strong className="tournament__winner">Venceu: {nameOf(match.winnerId)}</strong>
-                  ) : null}
-                  {startable ? (
-                    <button
-                      type="button"
-                      className="btn btn--primary"
-                      disabled={starting === match.id}
-                      onClick={() =>
-                        void openBattle(match.player1Id!, match.player2Id!, match.id)
-                      }
+      <section aria-label="Chaveamento do campeonato">
+        <div className={`tournament__bracket${isElimination ? ' tournament__bracket--elimination' : ' tournament__bracket--rr'}`}>
+          {tournament.bracket.map((round) => (
+            <section key={round.round} className="tournament__round">
+              <h2 className="tournament__round-title">
+                {roundTitle(tournament.format, round.round, tournament.bracket.length, round.matches.length)}
+              </h2>
+              <ul className="tournament__matches">
+                {round.matches.map((match) => {
+                  const startable =
+                    match.state === 'READY' && match.player1Id !== null && match.player2Id !== null;
+                  const isMyMatch = match.player1Id === myMemberId || match.player2Id === myMemberId;
+                  const p1Won = match.winnerId !== null && match.winnerId === match.player1Id;
+                  const p2Won = match.winnerId !== null && match.winnerId === match.player2Id;
+                  return (
+                    <li
+                      key={match.id}
+                      className={`tournament__match tournament__match--${match.state.toLowerCase()}${isMyMatch ? ' tournament__match--mine' : ''}`}
                     >
-                      {match.player1Id === myMemberId || match.player2Id === myMemberId
-                        ? 'Jogar batalha'
-                        : 'Iniciar e assistir'}
-                    </button>
-                  ) : match.state === 'IN_PROGRESS' && match.matchId ? (
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() =>
-                        setOpen({
-                          dbMatchId: match.matchId!,
-                          p1Id: match.player1Id ?? '',
-                          p2Id: match.player2Id ?? '',
-                        })
-                      }
-                    >
-                      Assistir
-                    </button>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      ))}
+                      <div className="tournament__match-head">
+                        <span className={MATCH_STATE_BADGE[match.state] ?? 'badge'}>
+                          {MATCH_STATE_LABEL[match.state] ?? match.state}
+                        </span>
+                        {isMyMatch ? <span className="badge badge--accent">Sua partida</span> : null}
+                      </div>
+
+                      <div className="tournament__slots">
+                        <div className={`tournament__slot${p1Won ? ' is-winner' : ''}${match.winnerId && !p1Won ? ' is-eliminated' : ''}`}>
+                          <span className="tournament__player">{nameOf(match.player1Id)}</span>
+                          {p1Won ? <Crown size={14} weight="fill" aria-label="Vencedor" /> : null}
+                        </div>
+                        <div className={`tournament__slot${p2Won ? ' is-winner' : ''}${match.winnerId && !p2Won ? ' is-eliminated' : ''}`}>
+                          <span className="tournament__player">{nameOf(match.player2Id)}</span>
+                          {p2Won ? <Crown size={14} weight="fill" aria-label="Vencedor" /> : null}
+                        </div>
+                      </div>
+
+                      {startable ? (
+                        <button
+                          type="button"
+                          className="btn btn--primary btn--small"
+                          disabled={starting === match.id}
+                          onClick={() =>
+                            void openBattle(match.player1Id!, match.player2Id!, match.id)
+                          }
+                        >
+                          <Sword size={14} weight="bold" aria-hidden="true" />
+                          {starting === match.id
+                            ? 'Abrindo…'
+                            : isMyMatch
+                              ? 'Jogar batalha'
+                              : 'Iniciar e assistir'}
+                        </button>
+                      ) : match.state === 'IN_PROGRESS' && match.matchId ? (
+                        <button
+                          type="button"
+                          className="btn btn--secondary btn--small"
+                          onClick={() =>
+                            setOpen({
+                              dbMatchId: match.matchId!,
+                              p1Id: match.player1Id ?? '',
+                              p2Id: match.player2Id ?? '',
+                            })
+                          }
+                        >
+                          <Eye size={14} weight="bold" aria-hidden="true" />
+                          Assistir
+                        </button>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          ))}
+        </div>
+      </section>
 
       {tournament.standings.length > 0 ? (
         <section className="card">
           <h2 className="section-title">Classificação</h2>
-          <table className="tournament__table">
-            <thead>
-              <tr>
-                <th>Jogador</th>
-                <th>Pontos</th>
-                <th>Vitórias</th>
-                <th>Empates</th>
-                <th>Derrotas</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tournament.standings.map((row) => (
-                <tr key={row.memberId} className={row.memberId === myMemberId ? 'is-me' : undefined}>
-                  <td>{nameOf(row.memberId)}</td>
-                  <td>{row.points}</td>
-                  <td>{row.wins}</td>
-                  <td>{row.draws}</td>
-                  <td>{row.losses}</td>
+          <div className="tournament__table-scroll" tabIndex={0} role="region" aria-label="Classificação do campeonato">
+            <table className="tournament__table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Jogador</th>
+                  <th>Pontos</th>
+                  <th>Vitórias</th>
+                  <th>Empates</th>
+                  <th>Derrotas</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {tournament.standings.map((row, idx) => (
+                  <tr key={row.memberId} className={row.memberId === myMemberId ? 'is-me' : undefined}>
+                    <td className="mono">{idx + 1}</td>
+                    <td>{nameOf(row.memberId)}</td>
+                    <td className="mono">{row.points}</td>
+                    <td className="mono">{row.wins}</td>
+                    <td className="mono">{row.draws}</td>
+                    <td className="mono">{row.losses}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </section>
       ) : null}
     </div>

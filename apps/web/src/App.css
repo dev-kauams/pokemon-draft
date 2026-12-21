@@ -1,39 +1,197 @@
+/* ── Home · Entrada da plataforma ── */
+
 .home {
   display: grid;
-  gap: var(--space-6);
+  gap: var(--space-10);
+}
 
-  &__intro {
-    font-size: var(--font-size-lg);
+.home__hero {
+  display: grid;
+  gap: var(--space-8);
+  align-items: center;
+  padding: var(--space-8) var(--space-6);
+  background:
+    radial-gradient(ellipse 70% 60% at 80% 45%, rgb(77 163 255 / 10%), transparent 70%),
+    radial-gradient(ellipse 60% 50% at 15% 15%, rgb(255 204 0 / 8%), transparent 70%),
+    var(--color-surface);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border-subtle);
+  box-shadow: var(--shadow-md);
+
+  @media (min-width: 960px) {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+    padding: var(--space-10) var(--space-10);
+  }
+}
+
+.home__hero-copy {
+  display: grid;
+  gap: var(--space-5);
+  min-width: 0;
+}
+
+.home__hero-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.3rem, 2.5vw, 1.9rem);
+  line-height: 1.38;
+  letter-spacing: -0.02em;
+
+  & span {
+    color: var(--color-accent);
+  }
+}
+
+.home__hero-subtitle {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--text-lg);
+  line-height: 1.55;
+  max-width: 50ch;
+}
+
+.home__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-3);
+  max-width: 460px;
+
+  @media (min-width: 540px) {
+    flex-direction: row;
+    align-items: center;
+    max-width: none;
+    flex-wrap: wrap;
+  }
+}
+
+.home__join-form {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  flex: 1;
+  min-width: 240px;
+  max-width: 340px;
+}
+
+.home__join-input {
+  flex: 1;
+  min-height: 48px;
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+.home__status-note {
+  margin: 0;
+  justify-content: flex-start;
+  font-size: var(--text-sm);
+}
+
+/* ── Showcase visual com sprites Gen 3/4 ── */
+
+.home__showcase {
+  padding: var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-subtle);
+}
+
+.home__showcase-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.home__showcase-slot {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-2);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background:
+    radial-gradient(circle at 50% 45%, rgb(77 163 255 / 12%), transparent 70%),
+    var(--color-surface);
+
+  img {
+    width: 76px;
+    height: 76px;
+    object-fit: contain;
+    image-rendering: pixelated;
+    filter: drop-shadow(0 6px 10px rgb(0 0 0 / 42%));
+  }
+
+  span {
     color: var(--color-text-muted);
-    max-width: 44rem;
+    font-size: 11px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* ── Fluxo do draft (3 etapas) ── */
+
+.home__steps {
+  display: grid;
+  gap: var(--space-5);
+
+  @media (min-width: 768px) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.home__step {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-4);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--color-border);
+
+  > svg {
+    flex: none;
+    color: var(--color-accent);
+  }
+
+  h3 {
+    margin: var(--space-1) 0 var(--space-2);
+    font-size: var(--text-lg);
+  }
+
+  p {
     margin: 0;
+    color: var(--color-text-muted);
+    font-size: var(--text-sm);
+    max-width: 34ch;
+  }
+}
+
+.home__step-number {
+  color: var(--color-text-dim);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+@media (max-width: 767px) {
+  .home__hero {
+    padding: var(--space-6) var(--space-4);
   }
 
-  &__cards {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-    gap: var(--space-4);
+  .home__hero-subtitle {
+    font-size: var(--text-md);
   }
 
-  &__card {
-    display: grid;
-    gap: var(--space-3);
-    align-content: start;
-
-    & h2 {
-      font-size: var(--font-size-md);
-    }
+  .home__join-form {
+    max-width: none;
+    width: 100%;
   }
 
-  &__join {
-    display: grid;
-    gap: var(--space-3);
-
-    & label {
-      display: grid;
-      gap: var(--space-1);
-      color: var(--color-text-muted);
-      font-size: var(--font-size-sm);
-    }
+  .home__showcase-slot img {
+    width: 58px;
+    height: 58px;
   }
 }
