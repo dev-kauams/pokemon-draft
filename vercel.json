@@ -1,33 +1,23 @@
 {
-    "$schema": "https://openapi.vercel.sh/vercel.json",
-    "framework": "container",
-    "buildCommand": "true",
-    "services": {
-        "app": {
-            "root": ".",
-            "runtime": "container"
-        },
-        "api": {
-            "root": "apps/api",
-            "framework": "fastify"
-        },
-        "web": {
-            "root": "apps/web",
-            "framework": "vite"
-        }
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "api": {
+      "root": "apps/api",
+      "runtime": "container",
+      "entrypoint": "Dockerfile",
+      "installCommand": "cd ../.. && pnpm install",
+      "buildCommand": "cd ../.. && pnpm run build --filter=@pokemon-draft/api"
     },
-    "rewrites": [
-        {
-            "source": "/api/(.*)",
-            "destination": {
-                "service": "api"
-            }
-        },
-        {
-            "source": "/(.*)",
-            "destination": {
-                "service": "app"
-            }
-        }
-    ]
-}
+    "web": {
+      "root": "apps/web",
+      "framework": "vite",
+      "installCommand": "cd ../.. && pnpm install",
+      "buildCommand": "cd ../.. && pnpm run build --filter=@pokemon-draft/web",
+      "outputDirectory": "dist"
+    }
+  },
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": { "service": "api" } },
+    { "source": "/(.*)", "destination": { "service": "web" } }
+  ]
+}   
