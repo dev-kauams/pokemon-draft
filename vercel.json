@@ -1,30 +1,33 @@
 {
-  "services": {
-    "app": {
-      "root": ".",
-      "runtime": "container"
+    "$schema": "https://openapi.vercel.sh/vercel.json",
+    "framework": "container",
+    "buildCommand": "true",
+    "services": {
+        "app": {
+            "root": ".",
+            "runtime": "container"
+        },
+        "api": {
+            "root": "apps/api",
+            "framework": "fastify"
+        },
+        "web": {
+            "root": "apps/web",
+            "framework": "vite"
+        }
     },
-    "api": {
-      "root": "apps/api",
-      "framework": "fastify"
-    },
-    "web": {
-      "root": "apps/web",
-      "framework": "vite"
-    }
-  },
-  "rewrites": [
-    {
-      "source": "/api/(.*)",
-      "destination": {
-        "service": "api"
-      }
-    },
-    {
-      "source": "/(.*)",
-      "destination": {
-        "service": "app"
-      }
-    }
-  ]
+    "rewrites": [
+        {
+            "source": "/api/(.*)",
+            "destination": {
+                "service": "api"
+            }
+        },
+        {
+            "source": "/(.*)",
+            "destination": {
+                "service": "app"
+            }
+        }
+    ]
 }
