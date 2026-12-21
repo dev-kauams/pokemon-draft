@@ -4,15 +4,13 @@
     "api": {
       "root": "apps/api",
       "runtime": "container",
-      "entrypoint": "Dockerfile",
-      "installCommand": "cd ../.. && pnpm install",
-      "buildCommand": "cd ../.. && pnpm run build --filter=@pokemon-draft/api"
+      "entrypoint": "Dockerfile"
     },
     "web": {
       "root": "apps/web",
       "framework": "vite",
       "installCommand": "cd ../.. && pnpm install",
-      "buildCommand": "cd ../.. && pnpm run build --filter=@pokemon-draft/web",
+      "buildCommand": "cd ../.. && pnpm --filter @pokemon-draft/web run build",
       "outputDirectory": "dist"
     }
   },
