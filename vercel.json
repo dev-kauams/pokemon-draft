@@ -2,15 +2,15 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "services": {
     "api": {
-      "root": "apps/api",
+      "root": ".",
       "runtime": "container",
-      "entrypoint": "Dockerfile"
+      "entrypoint": "apps/api/Dockerfile"
     },
     "web": {
       "root": "apps/web",
       "framework": "vite",
       "installCommand": "cd ../.. && pnpm install",
-      "buildCommand": "cd ../.. && pnpm --filter @pokemon-draft/web run build",
+      "buildCommand": "cd ../.. && pnpm --filter @pokemon-draft/web... run build",
       "outputDirectory": "dist"
     }
   },
