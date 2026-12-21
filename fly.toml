@@ -41,16 +41,16 @@ primary_region = "sa-east"
     port = 443
     handlers = ["tls", "http"]
 
-  [services.http_checks]
+  [[services.http_checks]]
     interval = "15s"
     timeout = "5s"
     grace_period = "10s"
     method = "get"
     path = "/health"
     protocol = "http"
-    headers = [
-      ["x-fly-health-check-name", "app"],
-    ]
+
+    [services.http_checks.headers]
+      x-fly-health-check-name = "app"
 
 [[vm]]
   size = "shared-cpu-1x"
